@@ -76,14 +76,23 @@ android {
     }
 
     val commitCount = git("rev-list", "--count", "HEAD")?.toIntOrNull() ?: 1
-    val shortSha = git("rev-parse", "--short=7", "HEAD")
+
+    // versionName — осознанная версия релиза из mobile/version.properties.
+    // versionCode остаётся счётчиком коммитов: он гарантирует, что каждая
+    // сборка ставится поверх предыдущей. Хеш коммита в versionName больше не
+    // подмешивается — в диалоге обновления он выглядел мусором, а версия
+    // при этом не менялась.
+    val appVersionName = Properties().apply {
+        val file = rootProject.file("version.properties")
+        if (file.exists()) file.inputStream().use { load(it) }
+    }.getProperty("versionName")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.1.0"
 
     defaultConfig {
         applicationId = "com.coffeely.mobile"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         versionCode = commitCount
-        versionName = if (shortSha != null) "0.1.0+$shortSha" else "0.1.0"
+        versionName = appVersionName
 
         // Адрес API на сборке: CI передаёт прод, локально — эмулятор (10.0.2.2).
         val apiBaseUrl = providers.gradleProperty("coffeely.apiBaseUrl")

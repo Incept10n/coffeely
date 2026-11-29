@@ -14,7 +14,7 @@ APK раздаётся с сайта и из S3, не через Google Play. И
 |---|---|
 | `platform` | `android` (сейчас) / `ios` (на будущее) |
 | `version_code` | `BuildConfig.VERSION_CODE` = число коммитов в HEAD; **растёт с каждым коммитом** |
-| `version_name` | `0.1.0+<sha>` — то, что видит пользователь |
+| `version_name` | версия релиза из `mobile/version.properties` (`0.2.0`); в попапе показывается вместе с номером сборки |
 | `download_url` | публичная ссылка APK (сейчас `https://s3.inceptech.ru/coffeely/coffeely.apk`) |
 | `sha256` | контрольная сумма файла, клиент сверяет её перед установкой |
 | `size_bytes` | размер для попапа «12 МБ» |
@@ -45,7 +45,7 @@ APK раздаётся с сайта и из S3, не через Google Play. И
   "update_available": true,
   "update_required": true,
   "latest_version_code": 52,
-  "latest_version_name": "0.1.0+a1b2c3d",
+  "latest_version_name": "0.2.0",
   "min_supported_version_code": 52,
   "download_url": "https://s3.inceptech.ru/coffeely/coffeely.apk",
   "sha256": "…64 hex…",
@@ -71,7 +71,7 @@ APK раздаётся с сайта и из S3, не через Google Play. И
 ```sh
 curl -X POST https://coffeely.inceptech.ru/api/internal/admin/app-versions \
   -H "X-Admin-Secret: $ADMIN_CRM_SECRET" -H 'Content-Type: application/json' \
-  -d '{"platform":"android","version_code":52,"version_name":"0.1.0+a1b2c3d",
+  -d '{"platform":"android","version_code":52,"version_name":"0.2.0",
        "download_url":"https://s3.inceptech.ru/coffeely/coffeely.apk",
        "sha256":"<64 hex>","size_bytes":13070849,
        "mandatory":true,"changelog":"исправлена выдача окон"}'
@@ -97,8 +97,9 @@ curl "https://coffeely.inceptech.ru/api/app/version?platform=android&version_cod
 1. Пуш в `main` → CI собирает release-APK, проверяет подпись и `versionCode`,
    кладёт `coffeely.apk` и `builds/coffeely-<sha>.apk` в S3.
 2. Тот же job вызывает `POST /internal/admin/app-versions`: `version_code` и
-   `version_name` берутся из APK (`aapt2 badging`), `sha256` и размер — из файла,
-   `changelog` — тема коммита.
+   `version_name` берутся из APK (`aapt2 badging`; `version_name` приходит из
+   `mobile/version.properties`), `sha256` и размер — из файла, `changelog` —
+   тема коммита.
 3. Флаг `mandatory` CI берёт из **трейлера сообщения коммита**:
 
    ```

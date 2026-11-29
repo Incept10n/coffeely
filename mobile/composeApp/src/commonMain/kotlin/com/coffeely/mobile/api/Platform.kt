@@ -7,8 +7,9 @@ internal expect val platformName: String
 internal expect val currentVersionCode: Int
 internal expect val currentVersionName: String
 
-// Версия для человека: в versionName лежит «0.1.0+<sha>», и хеш коммита в
-// диалоге обновления выглядит мусором. Показываем базовую версию и сборку.
+// Версия для человека: versionName меняется осознанно при релизе
+// (mobile/version.properties), versionCode — счётчик сборок. Показываем обе
+// цифры, чтобы отличать сборки одной версии.
 internal fun versionLabel(name: String, code: Int): String {
     val base = name.trim().substringBefore('+').trim()
     return if (base.isBlank()) "сборка $code" else "$base (сборка $code)"

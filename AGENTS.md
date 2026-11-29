@@ -148,7 +148,8 @@
   секреты в GitHub; локально — `mobile/local.properties` (см. `mobile/README.md`).
   **Не менять ключ и не собирать отдаваемый APK debug-ключом** — иначе у всех
   «app not installed as package conflicts with an existing package» и удаление
-  приложения с потерей данных. `versionCode` = число коммитов в `HEAD`.
+  приложения с потерей данных. `versionCode` = число коммитов в `HEAD`,
+  `versionName` — версия релиза из `mobile/version.properties` (поднимать вручную).
 - В кластер ничего не деплоим из этого репо. ArgoCD (репозиторий `Incept10n/inceptech`,
   `apps/coffeely`) тянет мутабельные теги с `imagePullPolicy: Always`; после нового
   образа нужен `kubectl rollout restart deployment/backend -n coffeely`.

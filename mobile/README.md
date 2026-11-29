@@ -100,8 +100,10 @@ coffeely.keyPassword=…
 Без этих строк сборка тоже пройдёт, но подпишется debug-ключом машины — такой APK
 не обновится поверх APK с лендинга.
 
-`versionCode` считается как число коммитов в `HEAD`, `versionName` — `0.1.0+<sha>`,
-поэтому обновление проходит как обычное обновление, без сюрпризов с даунгрейдом.
+`versionCode` считается как число коммитов в `HEAD` и обеспечивает обычное
+обновление поверх старой сборки, без сюрпризов с даунгрейдом. `versionName` —
+осознанная версия релиза из `mobile/version.properties` (`0.2.0`); при выпуске
+меняй её вручную (`0.2.0` → `0.3.0`), хеш коммита туда не подмешивается.
 
 Переход на новый ключ (или смена ключа вообще) требует **один раз** удалить
 приложение на устройстве — дальше обновления идут поверх.
@@ -143,7 +145,7 @@ sha256sum coffeely.apk   # → sha256 в запросе
 
 curl -X POST http://localhost:8080/internal/admin/app-versions \
   -H 'X-Admin-Secret: dev-secret' -H 'Content-Type: application/json' \
-  -d '{"platform":"android","version_code":51,"version_name":"0.1.0+test",
+  -d '{"platform":"android","version_code":51,"version_name":"0.2.0-test",
        "download_url":"http://10.0.2.2:8000/coffeely.apk","sha256":"<sha>",
        "size_bytes":13070849,"mandatory":false,"changelog":"test"}'
 ```
