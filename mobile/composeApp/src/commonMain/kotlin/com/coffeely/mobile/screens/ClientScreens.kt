@@ -965,8 +965,10 @@ private fun OrdersScreen(api: ApiClient, onBack: () -> Unit, onOpen: (OrderDto) 
                                 if (isActive(o.status)) {
                                     // Гость видит начало окна выдачи: к этому моменту
                                     // напиток уже готов. deadline_at — время старта
-                                    // производства для баристы, оно раньше.
-                                    "Готов к ${hhmm(o.pickup_slot_start)} · ${o.total_minor / 100} ₽"
+                                    // производства для баристы, оно раньше. Время
+                                    // примерное: движок может сдвинуть окно.
+                                    "Будет примерно готов к ${hhmm(o.pickup_slot_start)} · " +
+                                        "${o.total_minor / 100} ₽"
                                 } else {
                                     "${statusRu(o.status)} · ${o.total_minor / 100} ₽"
                                 },
@@ -1090,7 +1092,7 @@ private fun OrderStatusScreen(
                 if (current.status == "ready" || current.status == "given_out") {
                     "Заберите на стойке: заказ №${current.number}"
                 } else {
-                    "Будет готов к ${hhmm(current.pickup_slot_start)}"
+                    "Заказ будет примерно готов к ${hhmm(current.pickup_slot_start)}"
                 },
                 style = MaterialTheme.typography.titleLarge,
             )
