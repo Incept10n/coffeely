@@ -8,9 +8,9 @@ internal expect val currentVersionCode: Int
 internal expect val currentVersionName: String
 
 // Версия для человека: versionName меняется осознанно при релизе
-// (mobile/version.properties), versionCode — счётчик сборок. Показываем обе
-// цифры, чтобы отличать сборки одной версии.
+// (mobile/version.properties). Номер сборки в интерфейсе не показываем —
+// версия должна читаться как версия, а не как технический счётчик.
 internal fun versionLabel(name: String, code: Int): String {
     val base = name.trim().substringBefore('+').trim()
-    return if (base.isBlank()) "сборка $code" else "$base (сборка $code)"
+    return base.ifBlank { code.toString() }
 }
