@@ -7,9 +7,8 @@ internal expect val platformName: String
 internal expect val currentVersionCode: Int
 internal expect val currentVersionName: String
 
-// Версия для человека: versionName = база из mobile/version.properties плюс
-// число коммитов (0.2.54). Патч растёт каждую сборку, минор меняется вручную.
-// Отдельный номер сборки в интерфейсе не показываем.
+// Версия для человека — просто номер сборки (число коммитов): 58, 59.
+// Отдельной семантической версии в пилоте нет.
 internal fun versionLabel(name: String, code: Int): String {
     val base = name.trim().substringBefore('+').trim()
     return base.ifBlank { code.toString() }

@@ -77,16 +77,11 @@ android {
 
     val commitCount = git("rev-list", "--count", "HEAD")?.toIntOrNull() ?: 1
 
-    // versionName = база (major.minor) из mobile/version.properties + число
-    // коммитов как патч: 0.2.54, 0.2.55. Патч меняется на каждой сборке сам,
-    // минор — вручную, когда действительно выходит новая версия продукта.
-    // versionCode тоже число коммитов: обновление всегда ставится поверх старой
-    // сборки, без даунгрейда. Хеш коммита в версию не подмешивается.
-    val versionBase = Properties().apply {
-        val file = rootProject.file("version.properties")
-        if (file.exists()) file.inputStream().use { load(it) }
-    }.getProperty("versionBase")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.1"
-    val appVersionName = "$versionBase.$commitCount"
+    // Версия — просто номер сборки, он же число коммитов. Отдельной
+    // семантической версии нет: в пилоте каждая сборка считается релизом.
+    // versionCode совпадает с versionName и обеспечивает обновление поверх
+    // старой сборки без даунгрейда.
+    val appVersionName = commitCount.toString()
 
     defaultConfig {
         applicationId = "com.coffeely.mobile"

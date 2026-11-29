@@ -149,8 +149,8 @@
   **Не менять ключ и не собирать отдаваемый APK debug-ключом** — иначе у всех
   «app not installed as package conflicts with an existing package» и удаление
   приложения с потерей данных. `versionCode` = число коммитов в `HEAD`,
-  `versionName` = база из `mobile/version.properties` + это же число (`0.2.54`):
-  патч растёт сам, минор меняется вручную (`0.2` → `0.3`).
+  `versionName` — тот же номер сборки простым числом (`58`): семантической
+  версии в пилоте нет, каждая сборка считается релизом.
 - В кластер ничего не деплоим из этого репо. ArgoCD (репозиторий `Incept10n/inceptech`,
   `apps/coffeely`) тянет мутабельные теги с `imagePullPolicy: Always`; после нового
   образа нужен `kubectl rollout restart deployment/backend -n coffeely`.
