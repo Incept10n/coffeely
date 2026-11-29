@@ -9,6 +9,7 @@ import android.content.SharedPreferences
 internal actual object UpdateStorage {
     private const val PREFS = "coffeely.updates"
     private const val KEY_INFO = "last_policy"
+    private const val KEY_SNOOZE_UNTIL = "snooze_until"
 
     private var prefs: SharedPreferences? = null
 
@@ -21,4 +22,14 @@ internal actual object UpdateStorage {
     }
 
     actual fun load(): String? = prefs?.getString(KEY_INFO, null)
+
+    actual fun saveSnoozeUntil(epochMillis: Long) {
+        prefs?.edit()?.putLong(KEY_SNOOZE_UNTIL, epochMillis)?.apply()
+    }
+
+    actual fun snoozeUntil(): Long = prefs?.getLong(KEY_SNOOZE_UNTIL, 0L) ?: 0L
+
+    actual fun clearSnooze() {
+        prefs?.edit()?.remove(KEY_SNOOZE_UNTIL)?.apply()
+    }
 }

@@ -42,6 +42,7 @@ data class ResendVerificationResponse(
 data class PointLoadDto(
     val wait_seconds: Int = 0,
     val active_orders: Int = 0,
+    val accept_eta_seconds: Int = 0,
     val is_open: Boolean = false,
     val on_break: Boolean = false,
     val opens_at: String = "",

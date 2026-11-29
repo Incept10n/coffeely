@@ -312,7 +312,8 @@ private fun KdsCard(
                 }
             }
             Text(
-                "готовить к ${hhmm(entry.deadline_at)} · ${statusKdsRu(entry.status)}",
+                "начать готовить к ${hhmm(entry.deadline_at)} · " +
+                    "готов к ${hhmm(entry.pickup_slot_start)} · ${statusKdsRu(entry.status)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = muted,
             )

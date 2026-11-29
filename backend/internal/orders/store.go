@@ -110,9 +110,11 @@ func NewStore(pool *pgxpool.Pool, planner SlotPlanner) *Store {
 
 // Create создаёт заказ (v1: статус paid — «оплата в кассе при получении»).
 // Окно производства не приходит от клиента: его назначает движок ёмкости —
-// ближайшее окно, в котором точка успеет сделать заказ после текущей очереди.
-// deadline_at = начало окна − сумма prep_seconds (ядро AIK-11).
-// accept_by_at = сейчас + ETA точки «бариста возьмёт заказ».
+// ближайшее окно, в котором точка успеет сделать заказ после текущей очереди
+// и после того, как бариста возьмёт заказ в работу.
+// deadline_at = начало окна − сумма prep_seconds (когда начинать готовить).
+// Гость видит начало окна как время готовности.
+// accept_by_at = сейчас + ETA точки «бариста возьмёт заказ», но не позже дедлайна.
 func (s *Store) Create(ctx context.Context, pointID, clientID string, items []CreateItem, now time.Time) (Order, error) {
 	if len(items) == 0 {
 		return Order{}, ErrEmptyOrder
@@ -198,10 +200,18 @@ func (s *Store) Create(ctx context.Context, pointID, clientID string, items []Cr
 		return Order{}, err
 	}
 
+	// «Взять в работу» не может быть позже начала производства: иначе бариста
+	// видел бы «взять к 11:38» при «готовить к 11:34». Движок уже закладывает
+	// ETA в готовность; страховка нужна для старых политик и граничных конфигов.
+	acceptBy := now.Add(points.AcceptETA(capacityRaw))
+	if acceptBy.After(plan.Deadline) {
+		acceptBy = plan.Deadline
+	}
+
 	o := Order{
 		PointID: pointID, ClientID: clientID, Status: StatusPaid,
 		SlotStart: plan.Start, SlotEnd: plan.End, Deadline: plan.Deadline,
-		AcceptBy: now.Add(points.AcceptETA(capacityRaw)), TotalMinor: total,
+		AcceptBy: acceptBy, TotalMinor: total,
 	}
 	err = tx.QueryRow(ctx, `
 		INSERT INTO orders (point_id, client_id, status, pickup_slot_start, pickup_slot_end, deadline_at, accept_by_at, total_minor)
@@ -533,10 +543,14 @@ func (s *Store) scanOrder(row pgx.Row) (Order, error) {
 	return o, nil
 }
 
-// computeEta заполняет accept_in_seconds относительно now.
+// computeEta заполняет accept_in_seconds относительно now и чинит старые
+// заказы, где accept_by_at оказался позже дедлайна производства.
 func (o *Order) computeEta(now time.Time) {
 	if o.AcceptBy.IsZero() {
 		return
+	}
+	if !o.Deadline.IsZero() && o.AcceptBy.After(o.Deadline) {
+		o.AcceptBy = o.Deadline
 	}
 	o.AcceptInSeconds = int64(o.AcceptBy.Sub(now) / time.Second)
 }

@@ -401,9 +401,13 @@ private fun PointsList(
 ) {
     val location = rememberUserLocation()
     var query by rememberSaveable { mutableStateOf("") }
+    // Показываем по 10 точек: длинный список не нужно листать целиком, а
+    // «Показать ещё» догружает следующую десятку без запроса к серверу.
+    var visibleCount by remember(query) { mutableStateOf(10) }
 
     // Поиск — только по этому списку (на карте его нет). Сортировка: сначала
-    // ближайшие к гостю; без геолокации — серверный порядок по названию.
+    // открытые точки, внутри группы — ближайшие к гостю. Без геолокации
+    // сохраняется серверный порядок по названию.
     val rows = remember(points, query, location) {
         val needle = query.trim()
         points
@@ -421,7 +425,10 @@ private fun PointsList(
                     row.point.address.contains(needle, ignoreCase = true) ||
                     row.point.brand_name.contains(needle, ignoreCase = true)
             }
-            .sortedWith(compareBy { it.distance ?: Double.MAX_VALUE })
+            .sortedWith(
+                compareByDescending<PointRow> { it.point.load.is_open }
+                    .thenBy { it.distance ?: Double.MAX_VALUE },
+            )
     }
 
     Column(modifier.padding(horizontal = 16.dp)) {
@@ -450,9 +457,9 @@ private fun PointsList(
         )
         Text(
             if (location != null) {
-                "Сначала ближайшие к вам"
+                "Сначала открытые, затем ближайшие к вам"
             } else {
-                "Разрешите геолокацию — покажем, какие кофейни ближе"
+                "Сначала открытые. Разрешите геолокацию — покажем, какие ближе"
             },
             style = MaterialTheme.typography.bodySmall,
             color = if (location != null) {
@@ -484,12 +491,22 @@ private fun PointsList(
                         )
                     }
                 }
-                items(rows, key = { it.point.id }) { row ->
+                items(rows.take(visibleCount), key = { it.point.id }) { row ->
                     PointCard(
                         point = row.point,
                         distance = row.distance,
                         onOpen = { onOpen(row.point) },
                     )
+                }
+                if (rows.size > visibleCount) {
+                    item {
+                        TextButton(
+                            onClick = { visibleCount += 10 },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Показать ещё ${minOf(10, rows.size - visibleCount)}")
+                        }
+                    }
                 }
             }
         }
@@ -518,9 +535,20 @@ private fun PointCard(point: PointDto, distance: Double?, onOpen: () -> Unit) {
                         !point.load.is_open && point.load.opens_at.isNotBlank() ->
                             "закрыто · откроется в ${point.load.opens_at}"
                         !point.load.is_open -> "закрыто"
-                        point.load.active_orders == 0 -> "свободно · кофе сделаем сразу"
-                        else -> "сейчас онлайн-очередь ${point.load.active_orders} — " +
-                            "ваш кофе примерно через ${waitMinutes(point.load.wait_seconds)} мин"
+                        else -> {
+                            // Ждать придётся и очередь, и время, за которое бариста
+                            // возьмёт заказ в работу: иначе оценка занижает готовность.
+                            val wait = maxOf(
+                                point.load.wait_seconds,
+                                point.load.accept_eta_seconds,
+                            )
+                            if (point.load.active_orders == 0) {
+                                "свободно · кофе примерно через ${waitMinutes(wait)} мин"
+                            } else {
+                                "сейчас онлайн-очередь ${point.load.active_orders} — " +
+                                    "ваш кофе примерно через ${waitMinutes(wait)} мин"
+                            }
+                        }
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (point.load.is_open) {
@@ -681,7 +709,12 @@ private fun PointScreen(
                 ),
             ) {
                 Column(Modifier.padding(16.dp)) {
-                    val wait = point.load.wait_seconds + ownPrepSeconds
+                    // Оценка совпадает с движком: сначала бариста берёт заказ
+                    // (не позже ETA точки), затем очередь и prep выбранного.
+                    val wait = maxOf(
+                        point.load.wait_seconds,
+                        point.load.accept_eta_seconds,
+                    ) + ownPrepSeconds
                     Text(
                         when {
                             !point.load.is_open && point.load.on_break && point.load.opens_at.isNotBlank() ->
@@ -930,7 +963,10 @@ private fun OrdersScreen(api: ApiClient, onBack: () -> Unit, onOpen: (OrderDto) 
                             }
                             Text(
                                 if (isActive(o.status)) {
-                                    "Готов к ${hhmm(o.deadline_at)} · ${o.total_minor / 100} ₽"
+                                    // Гость видит начало окна выдачи: к этому моменту
+                                    // напиток уже готов. deadline_at — время старта
+                                    // производства для баристы, оно раньше.
+                                    "Готов к ${hhmm(o.pickup_slot_start)} · ${o.total_minor / 100} ₽"
                                 } else {
                                     "${statusRu(o.status)} · ${o.total_minor / 100} ₽"
                                 },
@@ -1054,7 +1090,7 @@ private fun OrderStatusScreen(
                 if (current.status == "ready" || current.status == "given_out") {
                     "Заберите на стойке: заказ №${current.number}"
                 } else {
-                    "Будет готов к ${hhmm(current.deadline_at)}"
+                    "Будет готов к ${hhmm(current.pickup_slot_start)}"
                 },
                 style = MaterialTheme.typography.titleLarge,
             )

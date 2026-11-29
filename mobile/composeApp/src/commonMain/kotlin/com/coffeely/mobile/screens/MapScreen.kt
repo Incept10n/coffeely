@@ -31,6 +31,7 @@ import com.coffeely.mobile.api.ApiClient
 import com.coffeely.mobile.api.PointDto
 import com.coffeely.mobile.api.currentVersionCode
 import com.coffeely.mobile.api.currentVersionName
+import com.coffeely.mobile.api.versionLabel
 import com.coffeely.mobile.api.waitMinutes
 import com.coffeely.mobile.update.UpdateCenter
 import kotlinx.coroutines.launch
@@ -167,7 +168,7 @@ fun MapAboutDialog(api: ApiClient, onClose: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("coffeely — предзаказ кофе к точному времени готовности.")
                 Text(
-                    "Версия $currentVersionName · сборка $currentVersionCode",
+                    versionLabel(currentVersionName, currentVersionCode),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (UpdateCenter.available) {
@@ -177,7 +178,12 @@ fun MapAboutDialog(api: ApiClient, onClose: () -> Unit) {
                             onClose()
                         },
                     ) {
-                        Text("Обновить до ${update?.latest_version_name.orEmpty()}")
+                        Text(
+                            "Обновить до " + versionLabel(
+                                update?.latest_version_name.orEmpty(),
+                                update?.latest_version_code ?: 0,
+                            ),
+                        )
                     }
                 } else {
                     TextButton(
@@ -227,7 +233,14 @@ private fun loadLabel(point: PointDto): String {
             "закрыто · откроется в ${load.opens_at}"
 
         !load.is_open -> "закрыто"
-        load.active_orders == 0 -> "свободно · кофе сделаем сразу"
-        else -> "онлайн-очередь ${load.active_orders} · примерно ${waitMinutes(load.wait_seconds)} мин"
+        else -> {
+            // Ждать нужно и очередь, и время, за которое бариста возьмёт заказ.
+            val wait = maxOf(load.wait_seconds, load.accept_eta_seconds)
+            if (load.active_orders == 0) {
+                "свободно · кофе примерно через ${waitMinutes(wait)} мин"
+            } else {
+                "онлайн-очередь ${load.active_orders} · примерно ${waitMinutes(wait)} мин"
+            }
+        }
     }
 }

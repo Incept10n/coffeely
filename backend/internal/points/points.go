@@ -190,6 +190,11 @@ type Load struct {
 	WaitSeconds int `json:"wait_seconds"`
 	// ActiveOrders — заказов в работе (paid + in_production).
 	ActiveOrders int `json:"active_orders"`
+	// AcceptETASeconds — сколько баристе нужно, чтобы взять новый заказ в работу.
+	// Гость видит это как «бариста возьмёт примерно через N мин»; движок ёмкости
+	// закладывает это время в готовность, иначе «готово» могло оказаться раньше,
+	// чем бариста вообще откроет заказ.
+	AcceptETASeconds int `json:"accept_eta_seconds"`
 	// IsOpen — точка сейчас принимает заказы (в рабочих часах и не на перерыве).
 	IsOpen bool `json:"is_open"`
 	// OnBreak — сейчас перерыв; OpensAt — когда он закончится.
@@ -279,7 +284,9 @@ func (s *Store) List(ctx context.Context, now time.Time) ([]Point, error) {
 			return nil, fmt.Errorf("points: scan: %w", err)
 		}
 		p.Geo = json.RawMessage(geo)
-		p.Load.IsOpen, p.Load.OpensAt, p.Load.OnBreak = openState(parseCapacity(capacityRaw), p.Timezone, now)
+		capacity := parseCapacity(capacityRaw)
+		p.Load.AcceptETASeconds = capacity.AcceptETAMinutes * 60
+		p.Load.IsOpen, p.Load.OpensAt, p.Load.OnBreak = openState(capacity, p.Timezone, now)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -379,8 +386,16 @@ func (s *Store) PlanSlot(ctx context.Context, tx pgx.Tx, pointID string, ownPrep
 	}
 	breaks := breakRanges(capacity)
 
-	ready := now.Add(time.Duration(queueSeconds)*time.Second + ownPrep)
-	if queueSeconds == 0 && ownPrep == 0 {
+	// Бариста сначала должен взять заказ в работу. ETA точки — это не только
+	// подсказка гостю, но и нижняя граница старта производства: без неё окно
+	// могло оказаться раньше, чем бариста откроет заказ, и гость видел «готово»
+	// до начала приготовления. Готовность = max(очередь, ETA) + prep заказа.
+	startDelay := time.Duration(queueSeconds) * time.Second
+	if acceptETA := time.Duration(capacity.AcceptETAMinutes) * time.Minute; acceptETA > startDelay {
+		startDelay = acceptETA
+	}
+	ready := now.Add(startDelay + ownPrep)
+	if startDelay == 0 && ownPrep == 0 {
 		ready = now
 	}
 

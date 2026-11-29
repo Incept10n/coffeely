@@ -29,6 +29,7 @@ import com.coffeely.mobile.api.ApiClient
 import com.coffeely.mobile.api.AppVersionDto
 import com.coffeely.mobile.api.currentVersionCode
 import com.coffeely.mobile.api.currentVersionName
+import com.coffeely.mobile.api.versionLabel
 import com.coffeely.mobile.update.DownloadPhase
 import com.coffeely.mobile.update.UpdateCenter
 import com.coffeely.mobile.update.closeApp
@@ -98,7 +99,8 @@ private fun SoftUpdateDialog() {
                     Button(onClick = { UpdateCenter.startDownload() }) { Text("Обновить") }
 
                 // Загрузка не останавливается: она идёт в шторке уведомлений.
-                busy -> TextButton(onClick = { UpdateCenter.dismissSoft() }) { Text("Скрыть") }
+                // «Скрыть» — только на текущий запуск, без отсрочки на 2 дня.
+                busy -> TextButton(onClick = { UpdateCenter.dismissForNow() }) { Text("Скрыть") }
 
                 // READY/FAILED — действия в теле диалога.
                 else -> Unit
@@ -131,9 +133,9 @@ private fun RequiredUpdateScreen() {
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                "Версия $currentVersionName больше не поддерживается. В ней есть ошибки, " +
-                    "из-за которых заказы и время готовности могут показываться неверно, " +
-                    "поэтому вход временно закрыт.",
+                "Версия ${versionLabel(currentVersionName, currentVersionCode)} больше не " +
+                    "поддерживается. В ней есть ошибки, из-за которых заказы и время " +
+                    "готовности могут показываться неверно, поэтому вход временно закрыт.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
@@ -157,7 +159,7 @@ private fun RequiredUpdateScreen() {
             TextButton(onClick = { closeApp() }) { Text("Закрыть приложение") }
 
             Text(
-                "Версия $currentVersionName · сборка $currentVersionCode",
+                versionLabel(currentVersionName, currentVersionCode),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -168,16 +170,17 @@ private fun RequiredUpdateScreen() {
 @Composable
 private fun UpdateSummary(info: AppVersionDto) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Установлена версия $currentVersionName.")
-        Text("Новая версия — ${info.latest_version_name.ifBlank { "сборка ${info.latest_version_code}" }}.")
+        Text("Установлена версия ${versionLabel(currentVersionName, currentVersionCode)}.")
+        Text("Доступна версия ${versionLabel(info.latest_version_name, info.latest_version_code)}.")
+        // Changelog не показываем: нормального способа вести его нет, а
+        // «Что нового» с темой коммита выглядит случайным текстом. Честнее
+        // сказать общее: в новой сборке могут быть функции и исправления.
         Text(
             "Обновление не обязательное: можно продолжить без него. " +
-                "Но в старой версии могут быть уже исправленные ошибки.",
+                "В новой версии могут быть добавлены новые функции и исправлены " +
+                "предыдущие ошибки.",
             style = MaterialTheme.typography.bodySmall,
         )
-        if (info.changelog.isNotBlank()) {
-            Text("Что нового: ${info.changelog}", style = MaterialTheme.typography.bodySmall)
-        }
         if (info.size_bytes > 0) {
             Text("Размер файла — ${megabytes(info.size_bytes)}.", style = MaterialTheme.typography.bodySmall)
         }
