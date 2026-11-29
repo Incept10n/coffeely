@@ -8,5 +8,3 @@ import com.coffeely.mobile.BuildConfig
 internal actual val platformName: String = "android"
 internal actual val currentVersionCode: Int = BuildConfig.VERSION_CODE
 internal actual val currentVersionName: String = BuildConfig.VERSION_NAME
-
-internal actual fun nowEpochMillis(): Long = System.currentTimeMillis()

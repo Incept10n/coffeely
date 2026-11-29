@@ -99,8 +99,7 @@ private fun SoftUpdateDialog() {
                     Button(onClick = { UpdateCenter.startDownload() }) { Text("Обновить") }
 
                 // Загрузка не останавливается: она идёт в шторке уведомлений.
-                // «Скрыть» — только на текущий запуск, без отсрочки на 2 дня.
-                busy -> TextButton(onClick = { UpdateCenter.dismissForNow() }) { Text("Скрыть") }
+                busy -> TextButton(onClick = { UpdateCenter.dismissSoft() }) { Text("Скрыть") }
 
                 // READY/FAILED — действия в теле диалога.
                 else -> Unit

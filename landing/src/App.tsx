@@ -447,7 +447,7 @@ type Addon = {
 const TARIFFS = [
   {
     name: "Единый тариф",
-    price: "2 500 ₽/мес",
+    price: "1 500 ₽/мес",
     note: "за одну точку",
   },
 ];

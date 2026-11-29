@@ -6,7 +6,6 @@ import androidx.compose.runtime.setValue
 import com.coffeely.mobile.api.ApiClient
 import com.coffeely.mobile.api.AppVersionDto
 import com.coffeely.mobile.api.currentVersionCode
-import com.coffeely.mobile.api.nowEpochMillis
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,8 +19,6 @@ import kotlinx.serialization.json.Json
 // одно состояние, а скачивание не обрывается, когда пользователь закрывает
 // попап — загрузка продолжается в шторке уведомлений.
 object UpdateCenter {
-    private const val SNOOZE_MILLIS = 2L * 24 * 60 * 60 * 1000
-
     private val json = Json { ignoreUnknownKeys = true }
 
     // Скачивание переживает закрытие попапа, поэтому своя область, а не
@@ -39,18 +36,10 @@ object UpdateCenter {
     var checking: Boolean by mutableStateOf(false)
         private set
 
-    // «Скрыть» на текущий запуск (например, во время скачивания). Блокирующее
-    // обновление важнее: его «Позже» не прячет.
+    // «Позже» на текущий запуск. Блокирующее обновление важнее: его «Позже» не
+    // прячет.
     var softDismissed: Boolean by mutableStateOf(false)
         private set
-
-    // «Позже» откладывает мягкое напоминание на двое суток. Хранится на
-    // устройстве, поэтому переживает перезапуск приложения: 0 — не отложено.
-    private var snoozeUntil: Long by mutableStateOf(UpdateStorage.snoozeUntil())
-        private set
-
-    private val snoozed: Boolean
-        get() = snoozeUntil > nowEpochMillis()
 
     // Пользователь сам открыл окно обновления («О программе» → проверить).
     var promptRequested: Boolean by mutableStateOf(false)
@@ -66,10 +55,9 @@ object UpdateCenter {
         get() = info?.let { currentVersionCode < it.latest_version_code } == true
 
     val shouldPrompt: Boolean
-        get() = available && (promptRequested || (!softDismissed && !snoozed))
+        get() = available && (!softDismissed || promptRequested)
 
     suspend fun refresh(api: ApiClient) {
-        clearExpiredSnooze()
         checking = true
         val result = api.appVersion(currentVersionCode)
         checking = false
@@ -77,10 +65,7 @@ object UpdateCenter {
             onSuccess = { dto ->
                 checkFailed = false
                 // Новая версия появилась уже после «Позже» — показываем снова.
-                if (dto.latest_version_code != info?.latest_version_code) {
-                    softDismissed = false
-                    clearSnooze()
-                }
+                if (dto.latest_version_code != info?.latest_version_code) softDismissed = false
                 info = dto
                 UpdateStorage.save(json.encodeToString(dto))
             },
@@ -131,33 +116,13 @@ object UpdateCenter {
         }
     }
 
-    // «Позже»: напомнить снова через двое суток. Откладываем именно напоминание,
-    // а не «этот запуск»: пользователь не должен видеть попап при каждом входе.
     fun dismissSoft() {
-        promptRequested = false
-        val until = nowEpochMillis() + SNOOZE_MILLIS
-        snoozeUntil = until
-        UpdateStorage.saveSnoozeUntil(until)
-    }
-
-    // «Скрыть» во время скачивания: загрузка продолжается, но диалог не мешает
-    // до конца текущего запуска. Двое суток здесь не откладываем — файл уже качается.
-    fun dismissForNow() {
         softDismissed = true
         promptRequested = false
     }
 
     fun requestPrompt() {
         promptRequested = true
-    }
-
-    private fun clearExpiredSnooze() {
-        if (snoozeUntil != 0L && snoozeUntil <= nowEpochMillis()) clearSnooze()
-    }
-
-    private fun clearSnooze() {
-        snoozeUntil = 0
-        UpdateStorage.clearSnooze()
     }
 }
 
@@ -166,7 +131,4 @@ object UpdateCenter {
 internal expect object UpdateStorage {
     fun save(json: String)
     fun load(): String?
-    fun saveSnoozeUntil(epochMillis: Long)
-    fun snoozeUntil(): Long
-    fun clearSnooze()
 }
