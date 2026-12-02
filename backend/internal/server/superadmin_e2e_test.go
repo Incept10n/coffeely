@@ -139,9 +139,9 @@ func TestSuperadminAnalyticsDataE2E(t *testing.T) {
 		VALUES ('client', 'client@test.coffeely', 'x') RETURNING id`)
 	mustQuery(&baristaID, `INSERT INTO users (role, email, password_hash)
 		VALUES ('barista', 'barista@test.coffeely', 'x') RETURNING id`)
-	mustQuery(&pointID, `INSERT INTO points (title, address, owner_id, capacity_config)
+	mustQuery(&pointID, `INSERT INTO points (title, address, owner_id, capacity_config, verification_status)
 		VALUES ('Точка', 'ул. 1', $1,
-		        '{"window_minutes":5,"max_orders_per_window":3,"work_start":"08:00","work_end":"20:00"}')
+		        '{"window_minutes":5,"max_orders_per_window":3,"work_start":"08:00","work_end":"20:00"}', 'approved')
 		RETURNING id`, ownerID)
 	mustExec(`INSERT INTO barista_points (user_id, point_id) VALUES ($1, $2)`, baristaID, pointID)
 	mustQuery(&menuID, `INSERT INTO menu_items (point_id, title, price_minor, prep_seconds)

@@ -119,6 +119,17 @@ func (h *Handlers) CreatePoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Title = strings.TrimSpace(req.Title)
+	req.Address = strings.TrimSpace(req.Address)
+	// Адрес и пин обязательны: именно их проверяет модератор, прежде чем точка
+	// попадёт в приложение. Без них заявку физически нечем подтвердить.
+	if req.Address == "" {
+		httpx.WriteError(w, ErrBadAddress)
+		return
+	}
+	if req.Lat == nil || req.Lng == nil {
+		httpx.WriteError(w, ErrBadCoords)
+		return
+	}
 	// Окно и лимит заказов на окно — внутренние параметры движка ёмкости:
 	// владелец их не настраивает (в форме их нет), берём дефолты соло-режима.
 	if req.WindowMinutes == 0 {
@@ -284,6 +295,10 @@ func (h *Handlers) UpdatePoint(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Address != nil {
 		address := strings.TrimSpace(*req.Address)
+		if address == "" {
+			httpx.WriteError(w, ErrBadAddress)
+			return
+		}
 		patch.Address = &address
 	}
 	if req.WorkStart != nil {
@@ -328,6 +343,21 @@ func (h *Handlers) UpdatePoint(w http.ResponseWriter, r *http.Request) {
 	}
 
 	point, err := h.store.UpdatePoint(r.Context(), session.UserID, r.PathValue("id"), patch)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, point)
+}
+
+// POST /admin/points/{id}/resubmit — повторно отправить отклонённую точку.
+func (h *Handlers) ResubmitPoint(w http.ResponseWriter, r *http.Request) {
+	session, ok := auth.FromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, httpx.ErrUnauthorized)
+		return
+	}
+	point, err := h.store.ResubmitPoint(r.Context(), session.UserID, r.PathValue("id"))
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

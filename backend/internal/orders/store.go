@@ -23,6 +23,7 @@ var (
 	ErrBadTransition    = httpx.NewError(409, "bad_transition", "недопустимый переход статуса")
 	ErrEmptyOrder       = httpx.NewError(400, "empty_order", "заказ без позиций")
 	ErrPointInactive    = httpx.NewError(409, "point_inactive", "точка неактивна")
+	ErrPointUnverified  = httpx.NewError(409, "point_unverified", "точка ещё проходит проверку")
 	ErrMenuItemNotFound = httpx.NewError(400, "menu_item_not_found", "позиция меню недоступна в этой точке")
 )
 
@@ -128,10 +129,11 @@ func (s *Store) Create(ctx context.Context, pointID, clientID string, items []Cr
 
 	// Блокируем точку: она же сериализует назначение окон.
 	var pointActive bool
+	var pointStatus string
 	var capacityRaw []byte
 	if err := tx.QueryRow(ctx,
-		`SELECT is_active, capacity_config FROM points WHERE id = $1 FOR UPDATE`, pointID,
-	).Scan(&pointActive, &capacityRaw); err != nil {
+		`SELECT is_active, verification_status, capacity_config FROM points WHERE id = $1 FOR UPDATE`, pointID,
+	).Scan(&pointActive, &pointStatus, &capacityRaw); err != nil {
 		if err == pgx.ErrNoRows {
 			return Order{}, ErrPointNotFound
 		}
@@ -139,6 +141,9 @@ func (s *Store) Create(ctx context.Context, pointID, clientID string, items []Cr
 	}
 	if !pointActive {
 		return Order{}, ErrPointInactive
+	}
+	if pointStatus != "approved" {
+		return Order{}, ErrPointUnverified
 	}
 
 	var ownPrep time.Duration

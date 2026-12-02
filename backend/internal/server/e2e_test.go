@@ -406,7 +406,7 @@ func TestBaristaFlagE2E(t *testing.T) {
 	// точка для привязки баристы
 	var pointID string
 	if err := e.pool.QueryRow(ctx,
-		`INSERT INTO points (title, address) VALUES ('Точка тест', 'ул. Тестовая 1') RETURNING id`,
+		`INSERT INTO points (title, address, verification_status) VALUES ('Точка тест', 'ул. Тестовая 1', 'approved') RETURNING id`,
 	).Scan(&pointID); err != nil {
 		t.Fatalf("seed point: %v", err)
 	}
@@ -501,6 +501,7 @@ func TestOwnerAdminE2E(t *testing.T) {
 	// владелец создаёт точку с меню
 	status, resp = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
 		"title": "Точка владельца", "address": "ул. Тестовая 1",
+		"lat": 55.7558, "lng": 37.6173,
 		"window_minutes": 5, "max_orders_per_window": 3,
 		"work_start": "08:00", "work_end": "20:00",
 		"menu": []map[string]any{{"title": "Капучино", "price_minor": 25000, "prep_seconds": 180}},

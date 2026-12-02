@@ -52,13 +52,14 @@ type Window struct {
 
 // Totals — сводные показатели платформы.
 type Totals struct {
-	Owners       int64 `json:"owners"`
-	OwnersNew    int64 `json:"owners_new"`
-	Clients      int64 `json:"clients"`
-	ClientsNew   int64 `json:"clients_new"`
-	Baristas     int64 `json:"baristas"`
-	Points       int64 `json:"points"`
-	PointsActive int64 `json:"points_active"`
+	Owners        int64 `json:"owners"`
+	OwnersNew     int64 `json:"owners_new"`
+	Clients       int64 `json:"clients"`
+	ClientsNew    int64 `json:"clients_new"`
+	Baristas      int64 `json:"baristas"`
+	Points        int64 `json:"points"`
+	PointsActive  int64 `json:"points_active"`
+	PointsPending int64 `json:"points_pending"`
 
 	Orders       int64 `json:"orders"`
 	OrdersWindow int64 `json:"orders_window"`
@@ -265,7 +266,8 @@ func (s *Store) totals(ctx context.Context, from, prevFrom time.Time, a *Analyti
 		 (SELECT count(*) FROM users WHERE role = 'client' AND created_at >= $1),
 		 (SELECT count(*) FROM users WHERE role = 'barista'),
 		 (SELECT count(*) FROM points),
-		 (SELECT count(*) FROM points WHERE is_active),
+		 (SELECT count(*) FROM points WHERE is_active AND verification_status = 'approved'),
+		 (SELECT count(*) FROM points WHERE verification_status = 'pending'),
 		 (SELECT count(*) FROM orders),
 		 (SELECT count(*) FROM orders WHERE created_at >= $1),
 		 (SELECT count(*) FROM orders WHERE created_at >=
@@ -288,7 +290,7 @@ func (s *Store) totals(ctx context.Context, from, prevFrom time.Time, a *Analyti
 		from, prevFrom,
 	).Scan(
 		&t.Owners, &t.OwnersNew, &t.Clients, &t.ClientsNew, &t.Baristas,
-		&t.Points, &t.PointsActive,
+		&t.Points, &t.PointsActive, &t.PointsPending,
 		&t.Orders, &t.OrdersWindow, &t.OrdersToday, &t.OrdersPrev,
 		&t.ActiveOrders, &t.OverdueNow,
 		&t.RevenueMinor, &t.RevenueWindowMinor, &t.RevenuePrevMinor,

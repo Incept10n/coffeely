@@ -415,6 +415,9 @@ type Point = {
     accept_eta_minutes?: number;
   };
   is_active: boolean;
+  verification_status?: "pending" | "approved" | "rejected";
+  verification_note?: string;
+  verification_requested_at?: string;
 };
 
 type Barista = {
@@ -522,7 +525,7 @@ function OwnerCabinet() {
       title={brand || "Личный кабинет"}
       subtitle={
         points.length === 0
-          ? "Создайте первую точку — она появится в приложении у гостей."
+          ? "Создайте первую точку — после проверки адреса она появится в приложении у гостей."
           : `${brand ? `${brand} · ` : ""}Точек: ${points.length} · бариста: ${baristas.length}`
       }
       onLogout={() => {
@@ -795,6 +798,17 @@ function AddPointForm({
     setBusy(true);
     setError(null);
 
+    if (!form.address.trim()) {
+      setError("Укажите адрес точки — по нему мы проверяем кофейню");
+      setBusy(false);
+      return;
+    }
+    if (form.lat == null || form.lng == null) {
+      setError("Поставьте пин на карте — без координат заявку не проверить");
+      setBusy(false);
+      return;
+    }
+
     // Пустые строки меню не отправляем: владелец может создать точку и
     // наполнить меню позже через «Товары».
     const filled = form.menu.filter((row) => row.title.trim() || row.price.trim());
@@ -838,7 +852,7 @@ function AddPointForm({
         menu: [emptyMenuRow()],
       }));
       setOpen(false);
-      await onCreated("Точка создана — видна в приложении у гостей.");
+      await onCreated("Точка создана и отправлена на проверку — появится в приложении после подтверждения адреса.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "ошибка сети");
     } finally {
@@ -852,7 +866,8 @@ function AddPointForm({
         <div>
           <p className="owner__add-point-title">Новая точка</p>
           <p className="owner__add-point-note">
-            Название, часы работы и меню. Товары и добавки можно добавить сразу.
+            Название, адрес и пин на карте, часы работы и меню. После проверки
+            адреса точка появится в приложении.
           </p>
         </div>
         <button type="button" className="button button--accent" onClick={() => setOpen(true)}>
@@ -884,7 +899,12 @@ function AddPointForm({
           </label>
           <label className="field">
             <span>Адрес</span>
-            <input value={form.address} onChange={set("address")} placeholder="ул. Ленина, 1" />
+            <input
+              required
+              value={form.address}
+              onChange={set("address")}
+              placeholder="ул. Ленина, 1"
+            />
           </label>
           <label className="field">
             <span>Начало работы</span>
@@ -914,9 +934,9 @@ function AddPointForm({
         <div className="owner__map-picker">
           <p className="owner__menu-editor-title">Где точка на карте</p>
           <p className="owner__hint owner__hint--tight">
-            Найдите адрес на карте и поставьте пин. Если вы стоите в кофейне,
-            нажмите «Найти меня», затем «Поставить пин здесь». Без координат
-            точка не появится на карте у гостей, но останется в списке.
+            Найдите адрес на карте и поставьте пин — без него заявку нельзя
+            проверить. Если изменить адрес или пин у подтверждённой точки, она
+            снова уйдёт на проверку и временно исчезнет из приложения.
           </p>
           <PointsMap
             mode="picker"
@@ -927,7 +947,7 @@ function AddPointForm({
           <p className="owner__hint owner__hint--tight">
             {form.lat != null && form.lng != null
               ? `Координаты: ${form.lat.toFixed(6)}, ${form.lng.toFixed(6)}`
-              : "Пин не поставлен — точку не будет видно на карте."}
+              : "Пин не поставлен — без него точку не проверить."}
           </p>
         </div>
 
@@ -1072,12 +1092,29 @@ function PointRow({
 }) {
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [resubmitBusy, setResubmitBusy] = useState(false);
   const cap = point.capacity_config ?? {
     work_start: "08:00",
     work_end: "20:00",
     breaks: [],
     accept_eta_minutes: 5,
   };
+  const status = point.verification_status ?? "approved";
+
+  async function resubmit() {
+    setResubmitBusy(true);
+    try {
+      await api(`/admin/points/${point.id}/resubmit`, {
+        method: "POST",
+        token: loadTokens()?.access,
+      });
+      await onChanged("Точка снова отправлена на проверку — появится в приложении после подтверждения.");
+    } catch (err) {
+      await onChanged(err instanceof Error ? err.message : "не удалось отправить на проверку");
+    } finally {
+      setResubmitBusy(false);
+    }
+  }
 
   return (
     <div className="list__row list__row--stack">
@@ -1089,6 +1126,9 @@ function PointRow({
             <span className="badge"> · не на карте</span>
           ) : null}
           {!point.is_active ? <span className="badge"> · выключена</span> : null}
+          {status === "pending" ? <span className="badge badge--pending"> · на проверке</span> : null}
+          {status === "rejected" ? <span className="badge badge--rejected"> · отклонена</span> : null}
+          {status === "approved" ? <span className="badge badge--approved"> · подтверждена</span> : null}
         </div>
         <div className="owner__row owner__row--tight">
           <span className="badge">
@@ -1114,12 +1154,37 @@ function PointRow({
           </button>
         </div>
       </div>
+      {status === "pending" && (
+        <p className="owner__hint owner__hint--tight">
+          Проверяем адрес и пин на карте. После подтверждения точка появится
+          в приложении у гостей.
+        </p>
+      )}
+      {status === "rejected" && (
+        <div className="owner__status-note">
+          <p className="owner__error">
+            Точка отклонена{point.verification_note ? `: ${point.verification_note}` : "."}
+          </p>
+          <p className="owner__hint owner__hint--tight">
+            Исправьте адрес или пин в «Изменить» и отправьте снова, либо отправьте
+            заявку повторно, если с адресом всё в порядке.
+          </p>
+          <button
+            type="button"
+            className="button button--ghost"
+            disabled={resubmitBusy}
+            onClick={() => void resubmit()}
+          >
+            {resubmitBusy ? "Отправляем…" : "Отправить на проверку снова"}
+          </button>
+        </div>
+      )}
       {editing && (
         <EditPointForm
           point={point}
-          onSaved={async () => {
+          onSaved={async (msg) => {
             setEditing(false);
-            await onChanged("Точка обновлена.");
+            await onChanged(msg ?? "Точка обновлена.");
           }}
         />
       )}
@@ -1128,7 +1193,7 @@ function PointRow({
   );
 }
 
-function EditPointForm({ point, onSaved }: { point: Point; onSaved: () => void | Promise<void> }) {
+function EditPointForm({ point, onSaved }: { point: Point; onSaved: (msg?: string) => void | Promise<void> }) {
   const cap = point.capacity_config ?? {
     work_start: "08:00",
     work_end: "20:00",
@@ -1157,7 +1222,7 @@ function EditPointForm({ point, onSaved }: { point: Point; onSaved: () => void |
     setBusy(true);
     setError(null);
     try {
-      await api(`/admin/points/${point.id}`, {
+      const updated = await api<Point>(`/admin/points/${point.id}`, {
         method: "PATCH",
         token: loadTokens()?.access,
         body: {
@@ -1173,7 +1238,11 @@ function EditPointForm({ point, onSaved }: { point: Point; onSaved: () => void |
           is_active: form.active,
         },
       });
-      await onSaved();
+      if (updated.verification_status === "pending") {
+        await onSaved("Изменения сохранены — точка на проверке. Появится в приложении после подтверждения адреса.");
+      } else {
+        await onSaved("Точка обновлена.");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "ошибка сети");
     } finally {

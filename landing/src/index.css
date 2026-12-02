@@ -673,6 +673,26 @@ p {
   color: var(--muted);
 }
 
+.badge--pending {
+  color: #a86200;
+}
+
+.badge--rejected {
+  color: #b3261e;
+}
+
+.badge--approved {
+  color: #2e7d32;
+}
+
+.owner__status-note {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff8f6;
+}
+
 .list__row--stack {
   display: block;
 }
@@ -1325,6 +1345,17 @@ p {
 
 .admin__table--compact {
   min-width: 0;
+}
+
+.admin__table-wrap {
+  overflow-x: auto;
+}
+
+.admin__row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
 }
 
 .admin__sub {

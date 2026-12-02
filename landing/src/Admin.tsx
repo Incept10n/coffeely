@@ -48,6 +48,7 @@ type Totals = {
   baristas: number;
   points: number;
   points_active: number;
+  points_pending: number;
   orders: number;
   orders_window: number;
   orders_today: number;
@@ -303,6 +304,7 @@ export default function AdminPanel() {
           busy={busy}
           error={error}
           updatedAt={updatedAt}
+          secret={secret}
           onDays={setDays}
           onRefresh={() => void load(secret, days)}
         />
@@ -376,6 +378,7 @@ function Dashboard({
   busy,
   error,
   updatedAt,
+  secret,
   onDays,
   onRefresh,
 }: {
@@ -384,6 +387,7 @@ function Dashboard({
   busy: boolean;
   error: string | null;
   updatedAt: Date | null;
+  secret: string;
   onDays: (days: number) => void;
   onRefresh: () => void;
 }) {
@@ -446,6 +450,8 @@ function Dashboard({
 
       {error && <p className="owner__error">{error}</p>}
 
+      <PendingPoints secret={secret} />
+
       <div className="admin__kpis">
         <Kpi
           label="Выручка за период"
@@ -500,7 +506,7 @@ function Dashboard({
         <Kpi
           label="Точки"
           value={numFmt.format(t.points)}
-          hint={`активных ${t.points_active} · бариста ${t.baristas}`}
+          hint={`активных ${t.points_active} · на проверке ${t.points_pending ?? 0} · бариста ${t.baristas}`}
         />
       </div>
 
@@ -912,4 +918,163 @@ function downloadCsv(name: string, rows: (string | number)[][]) {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+/* --------------------------- Модерация точек ---------------------------- */
+
+type PendingPoint = {
+  id: string;
+  title: string;
+  address: string;
+  lat?: number;
+  lng?: number;
+  verification_status: string;
+  verification_note: string;
+  requested_at: string;
+  created_at: string;
+  owner_email: string;
+  brand_name: string;
+};
+
+// Очередь заявок: владелец указал адрес и пин, мы проверяем по карте и
+// подтверждаем. До подтверждения точка не видна гостям.
+function PendingPoints({ secret }: { secret: string }) {
+  const [items, setItems] = useState<PendingPoint[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api<{ points: PendingPoint[] }>("/internal/admin/points/pending", {
+        headers: { "X-Admin-Secret": secret },
+      });
+      setItems(Array.isArray(res.points) ? res.points : []);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "не удалось загрузить заявки");
+    } finally {
+      setLoaded(true);
+    }
+  }, [secret]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function review(id: string, decision: "approve" | "reject") {
+    let note = "";
+    if (decision === "reject") {
+      const raw = window.prompt("Причина отказа — её увидит владелец:");
+      if (raw === null) return;
+      note = raw.trim();
+      if (!note) {
+        setError("Причина отказа обязательна");
+        return;
+      }
+    } else if (!window.confirm("Подтвердить точку? Она сразу появится у гостей в приложении.")) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/internal/admin/points/${id}/verify`, {
+        body: { decision, note },
+        headers: { "X-Admin-Secret": secret },
+      });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "не удалось сохранить решение");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function mapLink(p: PendingPoint): string | null {
+    if (p.lat == null || p.lng == null) return null;
+    return `https://yandex.ru/maps/?ll=${p.lng},${p.lat}&z=18&pt=${p.lng},${p.lat},pm2rdm`;
+  }
+
+  return (
+    <section className="admin__panel admin__panel--pending">
+      <div className="admin__panel-head">
+        <h2 className="admin__panel-title">
+          Заявки на точки{items.length > 0 ? ` · ${items.length}` : ""}
+        </h2>
+        <p className="admin__panel-hint">
+          Владелец указал адрес и пин. Проверьте по карте, что кофейня реально
+          есть: подтверждённая точка появится у гостей, отклонённая — нет.
+        </p>
+      </div>
+      {error && <p className="owner__error">{error}</p>}
+      {!loaded ? (
+        <p className="owner__hint">Загружаем заявки…</p>
+      ) : items.length === 0 ? (
+        <p className="owner__hint">Заявок нет — все точки проверены.</p>
+      ) : (
+        <div className="admin__table-wrap">
+          <table className="admin__table">
+            <thead>
+              <tr>
+                <th>Точка</th>
+                <th>Владелец</th>
+                <th>Заявка</th>
+                <th>Проверка</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((p) => {
+                const link = mapLink(p);
+                return (
+                  <tr key={p.id}>
+                    <td>
+                      <strong>{p.title}</strong>
+                      <div className="admin__sub">{p.address || "адрес не указан"}</div>
+                      <div className="admin__sub">
+                        {p.lat != null && p.lng != null
+                          ? `${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}`
+                          : "пин не поставлен"}
+                      </div>
+                    </td>
+                    <td>
+                      <div>{p.brand_name || "—"}</div>
+                      <div className="admin__sub">{p.owner_email || "без владельца"}</div>
+                    </td>
+                    <td className="admin__sub">
+                      {(p.requested_at || p.created_at).slice(0, 16)}
+                    </td>
+                    <td>
+                      <div className="admin__row-actions">
+                        {link ? (
+                          <a className="button button--ghost" href={link} target="_blank" rel="noreferrer">
+                            На карте
+                          </a>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={busy}
+                          onClick={() => void review(p.id, "approve")}
+                        >
+                          Подтвердить
+                        </button>
+                        <button
+                          type="button"
+                          className="button button--ghost"
+                          disabled={busy}
+                          onClick={() => void review(p.id, "reject")}
+                        >
+                          Отклонить
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
 }

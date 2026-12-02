@@ -1,30 +1,58 @@
 package server
 
-// E2E: координаты точки для карты (веха M10). Владелец сохраняет lat/lng
-// в кабинете, гость получает их в GET /points. Точка без координат остаётся
-// в списке, но без полей lat/lng.
+// E2E: координаты точки для карты (веха M10) вместе с модерацией адреса
+// (M12). Точку создаёт владелец в кабинете, но гости видят её только после
+// подтверждения во внутренней админке. Правка адреса/координат возвращает
+// точку на проверку.
 
 import (
+	"encoding/json"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
-func pointByID(t *testing.T, pointsAny any, id string) map[string]any {
+// doAdminRequest — запрос к внутренней админке с секретом из конфига теста.
+func doAdminRequest(t *testing.T, e *testEnv, method, path string, body any) (int, map[string]any) {
 	t.Helper()
+	raw := ""
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		raw = string(data)
+	}
+	req, err := http.NewRequest(method, e.srv.URL+path, strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("new admin request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Admin-Secret", e.cfg.AdminCRMSecret)
+	resp, err := e.srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("do admin request: %v", err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func findPoint(pointsAny any, id string) (map[string]any, bool) {
 	points, ok := pointsAny.([]any)
 	if !ok {
-		t.Fatalf("points: не массив: %T", pointsAny)
+		return nil, false
 	}
 	for _, raw := range points {
 		p, ok := raw.(map[string]any)
 		if ok && p["id"] == id {
-			return p
+			return p, true
 		}
 	}
-	t.Fatalf("точка %s не найдена в %v", id, pointsAny)
-	return nil
+	return nil, false
 }
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
@@ -42,7 +70,7 @@ func TestPointCoordsE2E(t *testing.T) {
 	}
 	ownerAccess, _ := tokensFrom(t, resp)
 
-	// Точка с координатами.
+	// Точка с координатами: создана, но пока не подтверждена.
 	status, resp = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
 		"title": "Точка на карте", "address": "ул. Ленина, 1",
 		"lat": 55.7558, "lng": 37.6173,
@@ -55,30 +83,63 @@ func TestPointCoordsE2E(t *testing.T) {
 	if pointID == "" {
 		t.Fatalf("нет id: %v", resp)
 	}
+	if resp["verification_status"] != "pending" {
+		t.Fatalf("новая точка должна быть pending: %v", resp["verification_status"])
+	}
 	if lat, _ := resp["lat"].(float64); !near(lat, 55.7558) {
 		t.Fatalf("lat в ответе создания: %v", resp["lat"])
 	}
-	if lng, _ := resp["lng"].(float64); !near(lng, 37.6173) {
-		t.Fatalf("lng в ответе создания: %v", resp["lng"])
-	}
 
-	// Владелец видит координаты в кабинете.
+	// Владелец видит координаты и статус в кабинете.
 	status, resp = e.doJSON(t, "GET", "/admin/points", ownerAccess, nil)
 	if status != http.StatusOK {
 		t.Fatalf("admin/points: %d: %v", status, resp)
 	}
-	owned := pointByID(t, resp["points"], pointID)
+	owned, ok := findPoint(resp["points"], pointID)
+	if !ok {
+		t.Fatalf("точка не видна владельцу: %v", resp)
+	}
 	if lat, _ := owned["lat"].(float64); !near(lat, 55.7558) {
 		t.Fatalf("lat в кабинете: %v", owned["lat"])
 	}
 
-	// Гость получает координаты в списке точек.
+	// Гость НЕ видит точку до подтверждения.
 	client := registerClient(t, e)
 	status, resp = e.doJSON(t, "GET", "/points", client, nil)
 	if status != http.StatusOK {
 		t.Fatalf("points: %d: %v", status, resp)
 	}
-	visible := pointByID(t, resp["points"], pointID)
+	if _, ok := findPoint(resp["points"], pointID); ok {
+		t.Fatal("pending-точка не должна быть видна гостю")
+	}
+
+	// Заявка попала в очередь модерации.
+	status, resp = doAdminRequest(t, e, "GET", "/internal/admin/points/pending", nil)
+	if status != http.StatusOK {
+		t.Fatalf("pending points: %d: %v", status, resp)
+	}
+	queue, _ := resp["points"].([]any)
+	if len(queue) != 1 || queue[0].(map[string]any)["id"] != pointID {
+		t.Fatalf("очередь модерации: %v", resp)
+	}
+	if addr := queue[0].(map[string]any)["address"]; addr != "ул. Ленина, 1" {
+		t.Fatalf("адрес в заявке: %v", addr)
+	}
+
+	// Подтверждаем — точка появляется у гостя с координатами.
+	status, resp = doAdminRequest(t, e, "POST", "/internal/admin/points/"+pointID+"/verify",
+		map[string]any{"decision": "approve"})
+	if status != http.StatusOK {
+		t.Fatalf("approve: %d: %v", status, resp)
+	}
+	status, resp = e.doJSON(t, "GET", "/points", client, nil)
+	if status != http.StatusOK {
+		t.Fatalf("points после approve: %d", status)
+	}
+	visible, ok := findPoint(resp["points"], pointID)
+	if !ok {
+		t.Fatalf("approved-точка обязана быть видна гостю")
+	}
 	if lat, _ := visible["lat"].(float64); !near(lat, 55.7558) {
 		t.Fatalf("lat у гостя: %v", visible["lat"])
 	}
@@ -86,37 +147,44 @@ func TestPointCoordsE2E(t *testing.T) {
 		t.Fatalf("lng у гостя: %v", visible["lng"])
 	}
 
-	// Владелец двигает пин.
+	// Владелец двигает пин — точка снова на проверке и скрыта от гостя.
 	status, resp = e.doJSON(t, "PATCH", "/admin/points/"+pointID, ownerAccess,
 		map[string]any{"lat": 59.9343, "lng": 30.3351})
 	if status != http.StatusOK {
 		t.Fatalf("PATCH координат: %d: %v", status, resp)
 	}
-	if lat, _ := resp["lat"].(float64); !near(lat, 59.9343) {
-		t.Fatalf("lat после PATCH: %v", resp["lat"])
+	if resp["verification_status"] != "pending" {
+		t.Fatalf("PATCH координат должен вернуть pending: %v", resp["verification_status"])
+	}
+	status, resp = e.doJSON(t, "GET", "/points", client, nil)
+	if status != http.StatusOK {
+		t.Fatalf("points после PATCH: %d", status)
+	}
+	if _, ok := findPoint(resp["points"], pointID); ok {
+		t.Fatal("после правки пина точка не должна быть видна гостю")
 	}
 
-	// Точка без координат: в списке есть, lat/lng отсутствуют.
-	status, resp = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
+	// Без пина точку создать нельзя — нечего проверять.
+	status, _ = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
 		"title": "Точка без карты", "address": "ул. Без Координат, 2",
 		"work_start": "08:00", "work_end": "20:00",
 	})
-	if status != http.StatusCreated {
-		t.Fatalf("создание точки без координат: %d: %v", status, resp)
+	if status != http.StatusBadRequest {
+		t.Fatalf("точка без координат: ждём 400, получили %d", status)
 	}
-	noCoordsID, _ := resp["id"].(string)
-	status, resp = e.doJSON(t, "GET", "/points", client, nil)
-	if status != http.StatusOK {
-		t.Fatalf("points после точки без координат: %d", status)
-	}
-	noCoords := pointByID(t, resp["points"], noCoordsID)
-	if _, ok := noCoords["lat"]; ok {
-		t.Fatalf("у точки без координат не должно быть lat: %v", noCoords)
+
+	// Без адреса — тоже нельзя.
+	status, _ = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
+		"title": "Точка без адреса", "lat": 55.0, "lng": 37.0,
+		"work_start": "08:00", "work_end": "20:00",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("точка без адреса: ждём 400, получили %d", status)
 	}
 
 	// Половина пары координат — ошибка.
 	status, _ = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
-		"title": "Только широта", "lat": 55.0,
+		"title": "Только широта", "address": "ул. Одна, 1", "lat": 55.0,
 		"work_start": "08:00", "work_end": "20:00",
 	})
 	if status != http.StatusBadRequest {
@@ -125,7 +193,7 @@ func TestPointCoordsE2E(t *testing.T) {
 
 	// Выход за диапазон — ошибка.
 	status, _ = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
-		"title": "Кривая широта", "lat": 91.0, "lng": 37.0,
+		"title": "Кривая широта", "address": "ул. Кривая, 1", "lat": 91.0, "lng": 37.0,
 		"work_start": "08:00", "work_end": "20:00",
 	})
 	if status != http.StatusBadRequest {

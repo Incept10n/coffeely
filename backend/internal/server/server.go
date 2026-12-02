@@ -84,6 +84,7 @@ func NewWithMailer(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender
 	mux.Handle("POST /admin/points", ownerOnly(http.HandlerFunc(adminHandlers.CreatePoint)))
 	mux.Handle("GET /admin/points", ownerOnly(http.HandlerFunc(adminHandlers.ListPoints)))
 	mux.Handle("PATCH /admin/points/{id}", ownerOnly(http.HandlerFunc(adminHandlers.UpdatePoint)))
+	mux.Handle("POST /admin/points/{id}/resubmit", ownerOnly(http.HandlerFunc(adminHandlers.ResubmitPoint)))
 	mux.Handle("GET /admin/points/{id}/menu", ownerOnly(http.HandlerFunc(adminHandlers.ListMenu)))
 	mux.Handle("POST /admin/points/{id}/menu", ownerOnly(http.HandlerFunc(adminHandlers.CreateMenuItem)))
 	mux.Handle("PATCH /admin/menu/{id}", ownerOnly(http.HandlerFunc(adminHandlers.UpdateMenuItem)))
@@ -102,6 +103,12 @@ func NewWithMailer(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender
 	mux.HandleFunc("POST /internal/admin/login", superHandlers.Login)
 	mux.Handle("GET /internal/admin/analytics",
 		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.Analytics)))
+	// Модерация адресов: владелец создаёт точку → pending, мы проверяем пин
+	// и адрес на карте и только потом пускаем точку в приложение.
+	mux.Handle("GET /internal/admin/points/pending",
+		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.PendingPoints)))
+	mux.Handle("POST /internal/admin/points/{id}/verify",
+		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.ReviewPoint)))
 
 	// Реестр сборок приложения: публичная проверка обновлений + регистрация
 	// новых APK из CI и аварийная блокировка версии (X-Admin-Secret).

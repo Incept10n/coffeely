@@ -24,7 +24,7 @@ func seedClientFlow(t *testing.T, e *testEnv) (pointTight, pointDefault, menuID 
 		"work_start": "00:00", "work_end": "24:00",
 	})
 	if err := e.pool.QueryRow(ctx,
-		`INSERT INTO points (title, capacity_config) VALUES ('Узкая точка', $1) RETURNING id`, cfgTight,
+		`INSERT INTO points (title, capacity_config, verification_status) VALUES ('Узкая точка', $1, 'approved') RETURNING id`, cfgTight,
 	).Scan(&pointTight); err != nil {
 		t.Fatalf("seed tight point: %v", err)
 	}
@@ -32,7 +32,7 @@ func seedClientFlow(t *testing.T, e *testEnv) (pointTight, pointDefault, menuID 
 		"work_start": "00:00", "work_end": "24:00", // тесты не зависят от времени прогона
 	})
 	if err := e.pool.QueryRow(ctx,
-		`INSERT INTO points (title, capacity_config) VALUES ('Дефолтная точка', $1) RETURNING id`, cfgDefault,
+		`INSERT INTO points (title, capacity_config, verification_status) VALUES ('Дефолтная точка', $1, 'approved') RETURNING id`, cfgDefault,
 	).Scan(&pointDefault); err != nil {
 		t.Fatalf("seed default point: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestClosedPointE2E(t *testing.T) {
 	})
 	var pointID, menuID string
 	if err := e.pool.QueryRow(context.Background(),
-		`INSERT INTO points (title, capacity_config) VALUES ('Закрытая точка', $1) RETURNING id`, cfg,
+		`INSERT INTO points (title, capacity_config, verification_status) VALUES ('Закрытая точка', $1, 'approved') RETURNING id`, cfg,
 	).Scan(&pointID); err != nil {
 		t.Fatalf("seed closed point: %v", err)
 	}
@@ -313,7 +313,7 @@ func TestOvernightPointE2E(t *testing.T) {
 	})
 	var pointID, menuID string
 	if err := e.pool.QueryRow(context.Background(),
-		`INSERT INTO points (title, capacity_config) VALUES ('Ночная точка', $1) RETURNING id`, cfg,
+		`INSERT INTO points (title, capacity_config, verification_status) VALUES ('Ночная точка', $1, 'approved') RETURNING id`, cfg,
 	).Scan(&pointID); err != nil {
 		t.Fatalf("seed overnight point: %v", err)
 	}

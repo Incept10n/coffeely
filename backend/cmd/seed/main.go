@@ -62,7 +62,8 @@ func main() {
 	err = pool.QueryRow(ctx, `SELECT id FROM points WHERE title = $1`, *pointTitle).Scan(&pointID)
 	if err != nil {
 		if err := pool.QueryRow(ctx,
-			`INSERT INTO points (title, address, timezone, capacity_config) VALUES ($1, $2, $3, $4) RETURNING id`,
+			`INSERT INTO points (title, address, timezone, capacity_config, verification_status)
+			 VALUES ($1, $2, $3, $4, 'approved') RETURNING id`,
 			*pointTitle, *address, *tz, *capacity,
 		).Scan(&pointID); err != nil {
 			log.Fatalf("создание точки: %v", err)

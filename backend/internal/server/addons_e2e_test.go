@@ -26,6 +26,7 @@ func TestAddonsAndAcceptEtaE2E(t *testing.T) {
 
 	status, resp = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
 		"title": "Точка с добавками", "address": "ул. Сиропная 1",
+		"lat": 55.7558, "lng": 37.6173,
 		"work_start": "00:00", "work_end": "23:59",
 		"accept_eta_minutes": 7,
 		"breaks":             []map[string]string{{"start": "03:00", "end": "03:10"}},
@@ -46,6 +47,12 @@ func TestAddonsAndAcceptEtaE2E(t *testing.T) {
 	}
 	if breaks, _ := capacity["breaks"].([]any); len(breaks) != 1 {
 		t.Fatalf("breaks не сохранились: %v", capacity)
+	}
+
+	// Точка создаётся на проверке: подтверждаем, иначе гости её не увидят.
+	if status, resp = doAdminRequest(t, e, "POST", "/internal/admin/points/"+pointID+"/verify",
+		map[string]any{"decision": "approve"}); status != http.StatusOK {
+		t.Fatalf("approve точки: %d: %v", status, resp)
 	}
 
 	// Меню и добавка.

@@ -268,7 +268,7 @@ func (s *Store) List(ctx context.Context, now time.Time) ([]Point, error) {
 			) a ON true
 			WHERE o.point_id = p.id AND o.status IN ('paid', 'in_production')
 		) q ON true
-		WHERE p.is_active
+		WHERE p.is_active AND p.verification_status = 'approved'
 		ORDER BY p.title`)
 	if err != nil {
 		return nil, fmt.Errorf("points: list: %w", err)
@@ -450,7 +450,8 @@ func pointConfigTx(ctx context.Context, tx pgx.Tx, pointID string) (CapacityConf
 	var raw []byte
 	var tz string
 	err := tx.QueryRow(ctx,
-		`SELECT capacity_config, timezone FROM points WHERE id = $1 AND is_active`, pointID,
+		`SELECT capacity_config, timezone FROM points
+		 WHERE id = $1 AND is_active AND verification_status = 'approved'`, pointID,
 	).Scan(&raw, &tz)
 	if err == pgx.ErrNoRows {
 		return CapacityConfig{}, nil, ErrPointNotFound

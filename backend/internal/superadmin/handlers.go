@@ -10,7 +10,7 @@ import (
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
 )
 
-// Handlers — вход по общему секрету и выдача аналитики.
+// Handlers — вход по общему секрету, выдача аналитики и модерация точек.
 type Handlers struct {
 	store   *Store
 	secret  string
@@ -104,4 +104,35 @@ func (h *Handlers) Analytics(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.WriteJSON(w, http.StatusOK, a)
+}
+
+// GET /internal/admin/points/pending — очередь заявок на точки.
+func (h *Handlers) PendingPoints(w http.ResponseWriter, r *http.Request) {
+	points, err := h.store.PendingPoints(r.Context())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"points": points})
+}
+
+type reviewPointRequest struct {
+	Decision string `json:"decision"` // approve | reject
+	Note     string `json:"note"`
+}
+
+// POST /internal/admin/points/{id}/verify — подтвердить или отклонить заявку.
+func (h *Handlers) ReviewPoint(w http.ResponseWriter, r *http.Request) {
+	req, err := httpx.ReadJSON[reviewPointRequest](r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	point, err := h.store.ReviewPoint(r.Context(), r.PathValue("id"), req.Decision, req.Note)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, point)
 }
