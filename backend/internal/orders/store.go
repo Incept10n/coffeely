@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,7 +26,16 @@ var (
 	ErrPointInactive    = httpx.NewError(409, "point_inactive", "точка неактивна")
 	ErrPointUnverified  = httpx.NewError(409, "point_unverified", "точка ещё проходит проверку")
 	ErrMenuItemNotFound = httpx.NewError(400, "menu_item_not_found", "позиция меню недоступна в этой точке")
+	// Отмена — не «кнопка на всякий случай»: владелец включает её в настройках
+	// кофейни, а бариста обязан объяснить причину.
+	ErrCancelReasonRequired = httpx.NewError(400, "cancel_reason_required", "укажите, почему вы отменяете заказ")
+	ErrCancelReasonTooLong  = httpx.NewError(400, "cancel_reason_too_long", "причина отмены слишком длинная (максимум 500 символов)")
+	ErrCancelDisabled       = httpx.NewError(409, "cancel_disabled", "отмена заказов выключена в настройках кофейни")
 )
+
+// PickupWindow — сколько готовый заказ ждёт гостя. После этого кофейня вправе
+// утилизировать заказ; таймер видят и гость, и бариста.
+const PickupWindow = 10 * time.Minute
 
 // Статусы заказов (совпадают с enum в БД).
 const (
@@ -41,11 +51,12 @@ const (
 // Назад по производственной цепочке тоже можно: ошибочный тап «Готов»/«Выдан»
 // не должен требовать пересоздания заказа у гостя. Отменённый заказ можно
 // вернуть в работу — отмена всегда подтверждается диалогом, но промах пальцем
-// случается и там.
+// случается и там. Отмена разрешена на любом активном этапе (кроме уже
+// выданного заказа), но только если владелец включил её в настройках кофейни.
 var allowedTransitions = map[string]map[string]bool{
 	StatusPaid:         {StatusInProduction: true, StatusCancelled: true},
-	StatusInProduction: {StatusReady: true, StatusPaid: true},
-	StatusReady:        {StatusGivenOut: true, StatusInProduction: true},
+	StatusInProduction: {StatusReady: true, StatusPaid: true, StatusCancelled: true},
+	StatusReady:        {StatusGivenOut: true, StatusInProduction: true, StatusCancelled: true},
 	StatusGivenOut:     {StatusReady: true},
 	StatusCancelled:    {StatusPaid: true},
 }
@@ -66,10 +77,19 @@ type Order struct {
 	AcceptBy time.Time `json:"accept_by_at"`
 	// AcceptInSeconds — сколько секунд осталось до AcceptBy на момент ответа;
 	// отрицательное значение — бариста уже опоздал. Считается при выдаче API.
-	AcceptInSeconds int64     `json:"accept_in_seconds"`
-	TotalMinor      int64     `json:"total_minor"`
-	CreatedAt       time.Time `json:"created_at"`
-	Items           []Item    `json:"items,omitempty"`
+	AcceptInSeconds int64 `json:"accept_in_seconds"`
+	// CancelReason — почему бариста отменил заказ. Пусто у активных заказов.
+	CancelReason string `json:"cancel_reason,omitempty"`
+	// ReadyAt — когда бариста нажал «Готов»; от него идёт окно выдачи.
+	ReadyAt *time.Time `json:"ready_at,omitempty"`
+	// PickupDeadlineAt — до какого времени гость должен забрать готовый заказ.
+	PickupDeadlineAt *time.Time `json:"pickup_deadline_at,omitempty"`
+	// PickupSecondsLeft — сколько осталось до PickupDeadlineAt на момент ответа;
+	// отрицательное — окно выдачи истекло, кофейня вправе утилизировать заказ.
+	PickupSecondsLeft int64     `json:"pickup_seconds_left"`
+	TotalMinor        int64     `json:"total_minor"`
+	CreatedAt         time.Time `json:"created_at"`
+	Items             []Item    `json:"items,omitempty"`
 }
 
 // Item — позиция заказа.
@@ -275,7 +295,7 @@ func (s *Store) ListByClient(ctx context.Context, clientID string, limit int) ([
 	rows, err := s.pool.Query(ctx, `
 		SELECT o.id, o.order_number, o.point_id, COALESCE(p.title, ''), o.client_id, o.status,
 		       o.pickup_slot_start, o.pickup_slot_end, o.deadline_at, o.accept_by_at,
-		       o.total_minor, o.created_at
+		       o.cancel_reason, o.ready_at, o.total_minor, o.created_at
 		FROM orders o
 		LEFT JOIN points p ON p.id = o.point_id
 		WHERE o.client_id = $1
@@ -290,7 +310,8 @@ func (s *Store) ListByClient(ctx context.Context, clientID string, limit int) ([
 	for rows.Next() {
 		var o Order
 		if err := rows.Scan(&o.ID, &o.Number, &o.PointID, &o.PointTitle, &o.ClientID, &o.Status,
-			&o.SlotStart, &o.SlotEnd, &o.Deadline, &o.AcceptBy, &o.TotalMinor, &o.CreatedAt); err != nil {
+			&o.SlotStart, &o.SlotEnd, &o.Deadline, &o.AcceptBy, &o.CancelReason, &o.ReadyAt,
+			&o.TotalMinor, &o.CreatedAt); err != nil {
 			return nil, fmt.Errorf("orders: scan: %w", err)
 		}
 		out = append(out, o)
@@ -313,7 +334,7 @@ func (s *Store) ByID(ctx context.Context, id string) (Order, error) {
 	o, err := s.scanOrder(s.pool.QueryRow(ctx, `
 		SELECT id, order_number, point_id, client_id, status,
 		       pickup_slot_start, pickup_slot_end, deadline_at, accept_by_at,
-		       total_minor, created_at
+		       cancel_reason, ready_at, total_minor, created_at
 		FROM orders WHERE id = $1`, id))
 	if err != nil {
 		return Order{}, err
@@ -331,7 +352,7 @@ func (s *Store) QueueOfPoint(ctx context.Context, pointID string) ([]Order, erro
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, order_number, point_id, client_id, status,
 		       pickup_slot_start, pickup_slot_end, deadline_at, accept_by_at,
-		       total_minor, created_at
+		       cancel_reason, ready_at, total_minor, created_at
 		FROM orders
 		WHERE point_id = $1 AND status IN ($2, $3, $4)
 		ORDER BY deadline_at`,
@@ -368,7 +389,7 @@ func (s *Store) HistoryOfPoint(ctx context.Context, pointID string, limit int) (
 	rows, err := s.pool.Query(ctx, `
 		SELECT o.id, o.order_number, o.point_id, o.client_id, o.status,
 		       o.pickup_slot_start, o.pickup_slot_end, o.deadline_at, o.accept_by_at,
-		       o.total_minor, o.created_at
+		       o.cancel_reason, o.ready_at, o.total_minor, o.created_at
 		FROM orders o
 		JOIN points p ON p.id = o.point_id
 		WHERE o.point_id = $1
@@ -419,9 +440,30 @@ func (s *Store) PointOfBarista(ctx context.Context, userID string) (string, erro
 	return pointID, nil
 }
 
-// Transition меняет статус с валидацией перехода и пишет событие; при промахе
-// дедлайна добавляет событие deadline_missed (метрики AIK-14 §6).
-func (s *Store) Transition(ctx context.Context, orderID, actorID, next string, now time.Time) (Order, error) {
+// CancelEnabled — включил ли владелец кофейни отмену заказов для баристы.
+func (s *Store) CancelEnabled(ctx context.Context, pointID string) (bool, error) {
+	var enabled bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(u.cancel_enabled, false)
+		FROM points p
+		LEFT JOIN users u ON u.id = p.owner_id
+		WHERE p.id = $1`, pointID,
+	).Scan(&enabled)
+	if err == pgx.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("orders: cancel enabled: %w", err)
+	}
+	return enabled, nil
+}
+
+// Transition меняет статус с валидацией перехода и пишет событие. Промах
+// дедлайна фиксируется в момент «Готов», а не «Выдан»: заказ, приготовленный
+// вовремя и забытый гостем, — не вина баристы. Отмена требует причину и
+// разрешена только если владелец включил её в настройках кофейни (исключение —
+// утилизация готового заказа после окна выдачи).
+func (s *Store) Transition(ctx context.Context, orderID, actorID, next, reason string, now time.Time) (Order, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Order{}, fmt.Errorf("orders: transition tx: %w", err)
@@ -429,9 +471,18 @@ func (s *Store) Transition(ctx context.Context, orderID, actorID, next string, n
 	defer tx.Rollback(ctx)
 
 	var current, pointID string
-	err = tx.QueryRow(ctx,
-		`SELECT status, point_id FROM orders WHERE id = $1 FOR UPDATE`, orderID,
-	).Scan(&current, &pointID)
+	var slotStart time.Time
+	var readyAt *time.Time
+	var cancelEnabled bool
+	err = tx.QueryRow(ctx, `
+		SELECT o.status, o.point_id, o.pickup_slot_start, o.ready_at,
+		       COALESCE(u.cancel_enabled, false)
+		FROM orders o
+		JOIN points p ON p.id = o.point_id
+		LEFT JOIN users u ON u.id = p.owner_id
+		WHERE o.id = $1
+		FOR UPDATE OF o`, orderID,
+	).Scan(&current, &pointID, &slotStart, &readyAt, &cancelEnabled)
 	if err == pgx.ErrNoRows {
 		return Order{}, ErrOrderNotFound
 	}
@@ -442,9 +493,25 @@ func (s *Store) Transition(ctx context.Context, orderID, actorID, next string, n
 		return Order{}, fmt.Errorf("%s -> %s: %w", current, next, ErrBadTransition)
 	}
 
+	reason = strings.TrimSpace(reason)
+	if next == StatusCancelled {
+		if reason == "" {
+			return Order{}, ErrCancelReasonRequired
+		}
+		if len([]rune(reason)) > 500 {
+			return Order{}, ErrCancelReasonTooLong
+		}
+		// Готовый заказ после окна выдачи можно утилизировать даже с выключенной
+		// настройкой: это не «отмена по желанию», а регламент свежести.
+		expired := readyAt != nil && now.After(readyAt.Add(PickupWindow))
+		if !cancelEnabled && !(current == StatusReady && expired) {
+			return Order{}, ErrCancelDisabled
+		}
+	}
+
 	// Откат закрывающего статуса убирает событие, по которому считаются метрики:
-	// заказ, выданный или отменённый по ошибке, не должен попадать в отчёты
-	// дважды, когда бариста вернёт его и закроет снова.
+	// заказ, выданный по ошибке, не должен попадать в отчёты дважды, когда
+	// бариста вернёт его и закроет снова.
 	if current == StatusGivenOut && next == StatusReady {
 		var at time.Time
 		err := tx.QueryRow(ctx,
@@ -462,11 +529,27 @@ func (s *Store) Transition(ctx context.Context, orderID, actorID, next string, n
 			); err != nil {
 				return Order{}, fmt.Errorf("orders: delete given_out event: %w", err)
 			}
+		}
+	}
+	// Возврат «Готов → В работе» отменяет и готовность, и возможный промах:
+	// заказ снова в производстве, метрика ещё не закрыта.
+	if current == StatusReady && next == StatusInProduction {
+		var at time.Time
+		err := tx.QueryRow(ctx,
+			`SELECT at FROM order_events
+			 WHERE order_id = $1 AND event = 'ready'
+			 ORDER BY at DESC LIMIT 1`, orderID,
+		).Scan(&at)
+		if err != nil && err != pgx.ErrNoRows {
+			return Order{}, fmt.Errorf("orders: ready event: %w", err)
+		}
+		if err == nil {
 			if _, err := tx.Exec(ctx,
-				`DELETE FROM order_events WHERE order_id = $1 AND event = 'deadline_missed' AND at = $2`,
+				`DELETE FROM order_events
+				 WHERE order_id = $1 AND event IN ('ready', 'deadline_missed') AND at = $2`,
 				orderID, at,
 			); err != nil {
-				return Order{}, fmt.Errorf("orders: delete deadline_missed event: %w", err)
+				return Order{}, fmt.Errorf("orders: delete ready event: %w", err)
 			}
 		}
 	}
@@ -479,8 +562,20 @@ func (s *Store) Transition(ctx context.Context, orderID, actorID, next string, n
 		}
 	}
 
-	if _, err := tx.Exec(ctx,
-		`UPDATE orders SET status = $2 WHERE id = $1`, orderID, next,
+	if _, err := tx.Exec(ctx, `
+		UPDATE orders
+		SET status = $2::order_status,
+		    ready_at = CASE
+		        WHEN $2::text = 'ready' AND $3::text = 'given_out' THEN ready_at
+		        WHEN $2::text = 'ready' THEN $4
+		        WHEN $2::text = 'in_production' AND $3::text = 'ready' THEN NULL
+		        ELSE ready_at END,
+		    cancel_reason = CASE
+		        WHEN $2::text = 'cancelled' THEN $5
+		        WHEN $2::text = 'paid' AND $3::text = 'cancelled' THEN ''
+		        ELSE cancel_reason END
+		WHERE id = $1`,
+		orderID, next, current, now, reason,
 	); err != nil {
 		return Order{}, fmt.Errorf("orders: update status: %w", err)
 	}
@@ -491,20 +586,14 @@ func (s *Store) Transition(ctx context.Context, orderID, actorID, next string, n
 		return Order{}, fmt.Errorf("orders: insert event: %w", err)
 	}
 
-	if next == StatusGivenOut {
-		var deadline time.Time
-		if err := tx.QueryRow(ctx,
-			`SELECT deadline_at FROM orders WHERE id = $1`, orderID,
-		).Scan(&deadline); err != nil {
-			return Order{}, fmt.Errorf("orders: deadline: %w", err)
-		}
-		if now.After(deadline) {
-			if _, err := tx.Exec(ctx,
-				`INSERT INTO order_events (order_id, event, at, actor_id) VALUES ($1, 'deadline_missed', $2, $3)`,
-				orderID, now, actorID,
-			); err != nil {
-				return Order{}, fmt.Errorf("orders: insert missed: %w", err)
-			}
+	// Промах — «не успели приготовить к началу окна выдачи». Поздний визит гостя
+	// на эту метрику не влияет.
+	if next == StatusReady && current == StatusInProduction && now.After(slotStart) {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO order_events (order_id, event, at, actor_id) VALUES ($1, 'deadline_missed', $2, $3)`,
+			orderID, now, actorID,
+		); err != nil {
+			return Order{}, fmt.Errorf("orders: insert missed: %w", err)
 		}
 	}
 
@@ -515,18 +604,23 @@ func (s *Store) Transition(ctx context.Context, orderID, actorID, next string, n
 }
 
 // Metrics — соблюдённые/промаханные дедлайны точки за день (в таймзоне точки).
+// Считаем по моменту готовности: заказ вовремя приготовлен, если ready_at не
+// позже начала окна выдачи. Время фактической выдачи гостю не участвует.
 func (s *Store) Metrics(ctx context.Context, pointID string, day time.Time) (onTime, missed int, err error) {
 	err = s.pool.QueryRow(ctx, `
 		WITH outs AS (
-			SELECT DISTINCT ON (ev.order_id)
-			       ev.order_id, (ev.at <= o.deadline_at) AS on_time
-			FROM order_events ev
-			JOIN orders o ON o.id = ev.order_id
+			SELECT DISTINCT ON (o.id) o.id, o.ready_at, o.pickup_slot_start
+			FROM orders o
+			JOIN order_events ev ON ev.order_id = o.id AND ev.event = 'given_out'
 			JOIN points p ON p.id = o.point_id
-			WHERE o.point_id = $1 AND ev.event = 'given_out'
+			WHERE o.point_id = $1
 			  AND (ev.at AT TIME ZONE p.timezone)::date = ($2::timestamptz AT TIME ZONE p.timezone)::date
+			ORDER BY o.id, ev.at DESC
 		)
-		SELECT count(*) FILTER (WHERE on_time), count(*) FILTER (WHERE NOT on_time) FROM outs`,
+		SELECT
+			count(*) FILTER (WHERE ready_at IS NULL OR ready_at <= pickup_slot_start),
+			count(*) FILTER (WHERE ready_at IS NOT NULL AND ready_at > pickup_slot_start)
+		FROM outs`,
 		pointID, day,
 	).Scan(&onTime, &missed)
 	if err != nil {
@@ -538,7 +632,8 @@ func (s *Store) Metrics(ctx context.Context, pointID string, day time.Time) (onT
 func (s *Store) scanOrder(row pgx.Row) (Order, error) {
 	var o Order
 	err := row.Scan(&o.ID, &o.Number, &o.PointID, &o.ClientID, &o.Status,
-		&o.SlotStart, &o.SlotEnd, &o.Deadline, &o.AcceptBy, &o.TotalMinor, &o.CreatedAt)
+		&o.SlotStart, &o.SlotEnd, &o.Deadline, &o.AcceptBy,
+		&o.CancelReason, &o.ReadyAt, &o.TotalMinor, &o.CreatedAt)
 	if err == pgx.ErrNoRows {
 		return Order{}, ErrOrderNotFound
 	}
@@ -548,16 +643,20 @@ func (s *Store) scanOrder(row pgx.Row) (Order, error) {
 	return o, nil
 }
 
-// computeEta заполняет accept_in_seconds относительно now и чинит старые
-// заказы, где accept_by_at оказался позже дедлайна производства.
+// computeEta заполняет accept_in_seconds и окно выдачи относительно now и
+// чинит старые заказы, где accept_by_at оказался позже дедлайна производства.
 func (o *Order) computeEta(now time.Time) {
-	if o.AcceptBy.IsZero() {
-		return
+	if !o.AcceptBy.IsZero() {
+		if !o.Deadline.IsZero() && o.AcceptBy.After(o.Deadline) {
+			o.AcceptBy = o.Deadline
+		}
+		o.AcceptInSeconds = int64(o.AcceptBy.Sub(now) / time.Second)
 	}
-	if !o.Deadline.IsZero() && o.AcceptBy.After(o.Deadline) {
-		o.AcceptBy = o.Deadline
+	if o.ReadyAt != nil {
+		deadline := o.ReadyAt.Add(PickupWindow)
+		o.PickupDeadlineAt = &deadline
+		o.PickupSecondsLeft = int64(deadline.Sub(now) / time.Second)
 	}
-	o.AcceptInSeconds = int64(o.AcceptBy.Sub(now) / time.Second)
 }
 
 func (s *Store) items(ctx context.Context, orderID string) ([]Item, error) {

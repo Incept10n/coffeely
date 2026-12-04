@@ -9,6 +9,74 @@ import (
 	"time"
 )
 
+// Тест: добавки можно задать сразу при создании точки, не отдельными запросами.
+func TestCreatePointWithAddonsE2E(t *testing.T) {
+	e := newTestEnv(t)
+	e.srv = httptest.NewServer(e.handler)
+	t.Cleanup(e.srv.Close)
+
+	status, resp := e.doJSON(t, "POST", "/owners/register", "",
+		map[string]string{"email": uniqueEmail(), "password": "supersecret1"})
+	if status != http.StatusCreated {
+		t.Fatalf("owners/register: %d: %v", status, resp)
+	}
+	ownerAccess, _ := tokensFrom(t, resp)
+
+	status, resp = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
+		"title": "Точка с меню", "address": "ул. Меню 1",
+		"lat": 55.7558, "lng": 37.6173,
+		"work_start": "00:00", "work_end": "23:59",
+		"menu": []map[string]any{
+			{
+				"title": "Капучино", "price_minor": 25000, "prep_seconds": 180,
+				"addons": []map[string]any{
+					{"title": "Овсяное молоко", "price_minor": 6000, "prep_seconds": 0},
+					{"title": "Доп. шот", "price_minor": 5000, "prep_seconds": 30},
+				},
+			},
+		},
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("admin/points с добавками: %d: %v", status, resp)
+	}
+	pointID, _ := resp["id"].(string)
+
+	status, resp = e.doJSON(t, "GET", "/admin/points/"+pointID+"/menu", ownerAccess, nil)
+	if status != http.StatusOK {
+		t.Fatalf("admin menu: %d: %v", status, resp)
+	}
+	items, _ := resp["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("admin menu: ждём 1 товар: %v", resp)
+	}
+	addons, _ := items[0].(map[string]any)["addons"].([]any)
+	if len(addons) != 2 {
+		t.Fatalf("admin menu: ждём 2 добавки при создании точки: %v", resp)
+	}
+	got := map[string]bool{}
+	for _, raw := range addons {
+		a, _ := raw.(map[string]any)
+		got[a["title"].(string)] = true
+	}
+	if !got["Овсяное молоко"] || !got["Доп. шот"] {
+		t.Fatalf("admin menu: добавки не сохранились: %v", resp)
+	}
+
+	// Пустое название добавки — ошибка валидации, точка не создаётся.
+	status, resp = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
+		"title": "Плохая точка", "address": "ул. Ошибка 1",
+		"lat": 55.7558, "lng": 37.6173,
+		"work_start": "00:00", "work_end": "23:59",
+		"menu": []map[string]any{
+			{"title": "Латте", "price_minor": 27000, "prep_seconds": 120,
+				"addons": []map[string]any{{"title": " ", "price_minor": 1000, "prep_seconds": 0}}},
+		},
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("пустая добавка: ждём 400, получили %d: %v", status, resp)
+	}
+}
+
 func TestAddonsAndAcceptEtaE2E(t *testing.T) {
 	e := newTestEnv(t)
 	e.srv = httptest.NewServer(e.handler)

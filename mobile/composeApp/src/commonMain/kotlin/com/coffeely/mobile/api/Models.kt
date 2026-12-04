@@ -116,6 +116,11 @@ data class OrderDto(
     val deadline_at: String,
     val accept_by_at: String = "",
     val accept_in_seconds: Long = 0,
+    // Причина отмены (обязательна для баристы) и окно выдачи готового заказа.
+    val cancel_reason: String = "",
+    val ready_at: String = "",
+    val pickup_deadline_at: String = "",
+    val pickup_seconds_left: Long = 0,
     val total_minor: Long = 0,
     val items: List<OrderItemDto> = emptyList(),
 )
@@ -135,6 +140,10 @@ data class QueueEntryDto(
     val deadline_at: String,
     val accept_by_at: String = "",
     val accept_in_seconds: Long = 0,
+    val cancel_reason: String = "",
+    val ready_at: String = "",
+    val pickup_deadline_at: String = "",
+    val pickup_seconds_left: Long = 0,
     val total_minor: Long = 0,
     val items: List<OrderItemDto> = emptyList(),
     val until_deadline_seconds: Long = 0,
@@ -142,7 +151,11 @@ data class QueueEntryDto(
 )
 
 @Serializable
-data class QueueResponse(val point_id: String, val orders: List<QueueEntryDto> = emptyList())
+data class QueueResponse(
+    val point_id: String,
+    val cancel_enabled: Boolean = false,
+    val orders: List<QueueEntryDto> = emptyList(),
+)
 
 // Событие realtime-канала: {"type":"order_created"|"order_status","order":{...}}
 @Serializable
@@ -171,7 +184,7 @@ data class OrderItemRef(
 )
 
 @Serializable
-data class StatusRequest(val status: String)
+data class StatusRequest(val status: String, val reason: String = "")
 
 @Serializable
 data class RefreshRequest(val refresh_token: String)

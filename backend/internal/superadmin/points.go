@@ -57,7 +57,7 @@ func (s *Store) PendingPoints(ctx context.Context) ([]ModerationPoint, error) {
 		SELECT `+moderationPointColumns+`
 		FROM points p
 		LEFT JOIN users u ON u.id = p.owner_id
-		WHERE p.verification_status = 'pending'
+		WHERE p.verification_status = 'pending' AND p.deleted_at IS NULL
 		ORDER BY p.verification_requested_at, p.created_at`)
 	if err != nil {
 		return nil, fmt.Errorf("superadmin: pending points: %w", err)
@@ -97,7 +97,7 @@ func (s *Store) ReviewPoint(ctx context.Context, pointID, decision, note string)
 	err := s.pool.QueryRow(ctx, `
 		UPDATE points
 		SET verification_status = $2, verification_note = $3, verification_reviewed_at = now()
-		WHERE id = $1
+		WHERE id = $1 AND deleted_at IS NULL
 		RETURNING id`, pointID, status, note).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ModerationPoint{}, ErrPointNotFound

@@ -181,9 +181,21 @@ func (h *Handlers) Queue(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	cancelEnabled, err := h.store.CancelEnabled(r.Context(), pointID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	now := time.Now()
 	entries := make([]QueueEntry, 0, len(orders)+len(history))
 	for _, o := range orders {
+		// У готового заказа дедлайн производства уже не актуален: важно окно
+		// выдачи (pickup_seconds_left). Иначе борда показывает «промах» заказу,
+		// который приготовили вовремя, а гость ещё не пришёл.
+		if o.Status == StatusReady {
+			entries = append(entries, QueueEntry{Order: o})
+			continue
+		}
 		d := o.Deadline.Sub(now)
 		entries = append(entries, QueueEntry{Order: o, UntilDeadline: int64(d / time.Second), Urgency: urgency(d)})
 	}
@@ -191,7 +203,11 @@ func (h *Handlers) Queue(w http.ResponseWriter, r *http.Request) {
 	for _, o := range history {
 		entries = append(entries, QueueEntry{Order: o})
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"point_id": pointID, "orders": entries})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"point_id":       pointID,
+		"cancel_enabled": cancelEnabled,
+		"orders":         entries,
+	})
 }
 
 // urgency — «№412 — к 8:41, делать сейчас».
@@ -210,6 +226,8 @@ func urgency(d time.Duration) string {
 
 type statusRequest struct {
 	Status string `json:"status"`
+	// Reason — обязательный комментарий при отмене заказа.
+	Reason string `json:"reason"`
 }
 
 // POST /barista/orders/{id}/status — смена статуса с валидацией перехода.
@@ -240,7 +258,7 @@ func (h *Handlers) SetStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := h.store.Transition(r.Context(), order.ID, session.UserID, req.Status, time.Now())
+	updated, err := h.store.Transition(r.Context(), order.ID, session.UserID, req.Status, req.Reason, time.Now())
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

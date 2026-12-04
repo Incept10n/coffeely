@@ -460,6 +460,7 @@ function OwnerCabinet() {
   const [points, setPoints] = useState<Point[]>([]);
   const [baristas, setBaristas] = useState<Barista[]>([]);
   const [brand, setBrand] = useState("");
+  const [cancelEnabled, setCancelEnabled] = useState(false);
   const [profileOk, setProfileOk] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -469,12 +470,15 @@ function OwnerCabinet() {
       api<{ baristas: Barista[] }>("/admin/baristas", { token }),
       // Название кофейни — необязательная часть кабинета: если бэкенд старее
       // фронтенда и /admin/profile ещё нет, владелец не должен вылетать из входа.
-      api<{ brand_name: string }>("/admin/profile", { token }).catch(() => null),
+      api<{ brand_name: string; cancel_enabled?: boolean }>("/admin/profile", { token }).catch(() => null),
     ]);
     setPoints(p.points);
     setBaristas(b.baristas);
     setProfileOk(profile !== null);
-    if (profile) setBrand(profile.brand_name);
+    if (profile) {
+      setBrand(profile.brand_name);
+      setCancelEnabled(Boolean(profile.cancel_enabled));
+    }
   }
 
   useEffect(() => {
@@ -525,7 +529,7 @@ function OwnerCabinet() {
       title={brand || "Личный кабинет"}
       subtitle={
         points.length === 0
-          ? "Создайте первую точку — после проверки адреса она появится в приложении у гостей."
+          ? "Создайте первую точку — после проверки адреса (обычно 1–2 дня) она появится в приложении у гостей."
           : `${brand ? `${brand} · ` : ""}Точек: ${points.length} · бариста: ${baristas.length}`
       }
       onLogout={() => {
@@ -540,9 +544,11 @@ function OwnerCabinet() {
           <h3>Кофейня</h3>
           <BrandForm
             brand={brand}
-            onSaved={async (name) => {
+            cancelEnabled={cancelEnabled}
+            onSaved={async (name, enabled) => {
               setBrand(name);
-              setNotice("Название кофейни сохранено.");
+              setCancelEnabled(enabled);
+              setNotice("Настройки кофейни сохранены.");
             }}
           />
         </section>
@@ -625,31 +631,39 @@ function OwnerCabinet() {
 
 // Название кофейни — общее для кабинета, не привязано к точке. Точки
 // сохраняют свои витринные названия, бренд показывается гостям рядом с ними.
+// Здесь же — общая настройка кофейни: может ли бариста отменять заказы.
 function BrandForm({
   brand,
+  cancelEnabled,
   onSaved,
 }: {
   brand: string;
-  onSaved: (name: string) => void | Promise<void>;
+  cancelEnabled: boolean;
+  onSaved: (name: string, cancelEnabled: boolean) => void | Promise<void>;
 }) {
   const [name, setName] = useState(brand);
+  const [enabled, setEnabled] = useState(cancelEnabled);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => setName(brand), [brand]);
+  useEffect(() => setEnabled(cancelEnabled), [cancelEnabled]);
+
+  const dirty = name.trim() !== brand || enabled !== cancelEnabled;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const res = await api<{ brand_name: string }>("/admin/profile", {
+      const res = await api<{ brand_name: string; cancel_enabled: boolean }>("/admin/profile", {
         method: "PATCH",
-        body: { brand_name: name.trim() },
+        body: { brand_name: name.trim(), cancel_enabled: enabled },
         token: loadTokens()?.access,
       });
       setName(res.brand_name);
-      await onSaved(res.brand_name);
+      setEnabled(res.cancel_enabled);
+      await onSaved(res.brand_name, res.cancel_enabled);
     } catch (err) {
       setError(err instanceof Error ? err.message : "ошибка сети");
     } finally {
@@ -673,15 +687,22 @@ function BrandForm({
             placeholder="coffeely"
           />
         </label>
-        <button
-          className="button"
-          style={{ alignSelf: "flex-end", marginBottom: 14 }}
-          disabled={busy || name.trim() === brand}
-        >
-          {busy ? "Сохраняем…" : "Сохранить"}
-        </button>
       </div>
+      <label className="field field--check">
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => setEnabled(e.target.checked)}
+        />
+        <span>
+          Разрешить баристе отменять заказы. Отмена всегда требует причины, а
+          готовый заказ после 10 минут ожидания можно утилизировать в любом случае.
+        </span>
+      </label>
       {error && <p className="owner__error">{error}</p>}
+      <button className="button" disabled={busy || !dirty}>
+        {busy ? "Сохраняем…" : "Сохранить"}
+      </button>
     </form>
   );
 }
@@ -736,11 +757,19 @@ function OwnerLogin({ onDone }: { onDone: () => void | Promise<void> }) {
   );
 }
 
+type MenuDraftAddon = {
+  key: string;
+  title: string;
+  price: string;
+  prep: string;
+};
+
 type MenuDraftRow = {
   key: string;
   title: string;
   price: string;
   prep: string;
+  addons: MenuDraftAddon[];
 };
 
 type PointForm = {
@@ -756,9 +785,14 @@ type PointForm = {
 };
 
 let draftKey = 0;
+let addonDraftKey = 0;
+function emptyAddonRow(): MenuDraftAddon {
+  addonDraftKey += 1;
+  return { key: `addon-${addonDraftKey}`, title: "", price: "", prep: "0" };
+}
 function emptyMenuRow(): MenuDraftRow {
   draftKey += 1;
-  return { key: `row-${draftKey}`, title: "", price: "", prep: "180" };
+  return { key: `row-${draftKey}`, title: "", price: "", prep: "180", addons: [] };
 }
 
 function AddPointForm({
@@ -793,6 +827,20 @@ function AddPointForm({
     }));
   }
 
+  function updateAddon(menuKey: string, addonKey: string, patch: Partial<MenuDraftAddon>) {
+    setForm((f) => ({
+      ...f,
+      menu: f.menu.map((row) =>
+        row.key === menuKey
+          ? {
+              ...row,
+              addons: row.addons.map((a) => (a.key === addonKey ? { ...a, ...patch } : a)),
+            }
+          : row,
+      ),
+    }));
+  }
+
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -816,13 +864,32 @@ function AddPointForm({
       title: row.title.trim(),
       price_minor: rubToMinor(row.price),
       prep_seconds: Number(row.prep),
+      // Пустые добавки не отправляем — набор у товара может быть любым.
+      addons: row.addons
+        .filter((a) => a.title.trim() || a.price.trim())
+        .map((a) => ({
+          title: a.title.trim(),
+          price_minor: rubToMinor(a.price),
+          prep_seconds: Number(a.prep),
+        })),
     }));
     const badMenu = menu.some(
       (m) => !m.title || !Number.isFinite(m.price_minor) || m.price_minor <= 0 ||
         !Number.isFinite(m.prep_seconds) || m.prep_seconds <= 0,
     );
+    const badAddon = menu.some((m) =>
+      m.addons.some(
+        (a) => !a.title || !Number.isFinite(a.price_minor) || a.price_minor < 0 ||
+          !Number.isFinite(a.prep_seconds) || a.prep_seconds < 0,
+      ),
+    );
     if (badMenu) {
       setError("Товар: нужны название, цена в рублях и время приготовления в секундах");
+      setBusy(false);
+      return;
+    }
+    if (badAddon) {
+      setError("Добавка: нужны название и цена в рублях (время — 0 или больше)");
       setBusy(false);
       return;
     }
@@ -852,7 +919,7 @@ function AddPointForm({
         menu: [emptyMenuRow()],
       }));
       setOpen(false);
-      await onCreated("Точка создана и отправлена на проверку — появится в приложении после подтверждения адреса.");
+      await onCreated("Точка создана и отправлена на проверку (обычно 1–2 дня) — после подтверждения адреса появится в приложении.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "ошибка сети");
     } finally {
@@ -867,7 +934,7 @@ function AddPointForm({
           <p className="owner__add-point-title">Новая точка</p>
           <p className="owner__add-point-note">
             Название, адрес и пин на карте, часы работы и меню. После проверки
-            адреса точка появится в приложении.
+            адреса точка появится в приложении. Обычно проверка занимает 1–2 дня.
           </p>
         </div>
         <button type="button" className="button button--accent" onClick={() => setOpen(true)}>
@@ -959,50 +1026,108 @@ function AddPointForm({
         <div className="owner__menu-editor">
           <p className="owner__menu-editor-title">Меню</p>
           <p className="owner__hint owner__hint--tight">
-            Название, цена в рублях и сколько секунд готовится напиток.
+            Название, цена в рублях и сколько секунд готовится напиток. К товару
+            можно сразу добавить добавки — сироп, молоко, доп. шот.
           </p>
           {form.menu.map((row) => (
-            <div className="owner__menu-edit-row" key={row.key}>
-              <label className="field">
-                <span>Название</span>
-                <input
-                  value={row.title}
-                  onChange={(e) => updateRow(row.key, { title: e.target.value })}
-                  placeholder="Капучино"
-                />
-              </label>
-              <label className="field">
-                <span>Цена, ₽</span>
-                <input
-                  inputMode="decimal"
-                  value={row.price}
-                  onChange={(e) => updateRow(row.key, { price: e.target.value })}
-                  placeholder="250"
-                />
-              </label>
-              <label className="field">
-                <span>Готовить, сек</span>
-                <input
-                  type="number"
-                  min={1}
-                  value={row.prep}
-                  onChange={(e) => updateRow(row.key, { prep: e.target.value })}
-                />
-              </label>
-              <button
-                type="button"
-                className="button button--ghost owner__menu-remove"
-                onClick={() =>
-                  setForm((f) => ({
-                    ...f,
-                    menu: f.menu.length > 1
-                      ? f.menu.filter((x) => x.key !== row.key)
-                      : [emptyMenuRow()],
-                  }))
-                }
-              >
-                Убрать
-              </button>
+            <div className="owner__menu-item" key={row.key}>
+              <div className="owner__menu-edit-row">
+                <label className="field">
+                  <span>Название</span>
+                  <input
+                    value={row.title}
+                    onChange={(e) => updateRow(row.key, { title: e.target.value })}
+                    placeholder="Капучино"
+                  />
+                </label>
+                <label className="field">
+                  <span>Цена, ₽</span>
+                  <input
+                    inputMode="decimal"
+                    value={row.price}
+                    onChange={(e) => updateRow(row.key, { price: e.target.value })}
+                    placeholder="250"
+                  />
+                </label>
+                <label className="field">
+                  <span>Готовить, сек</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={row.prep}
+                    onChange={(e) => updateRow(row.key, { prep: e.target.value })}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="button button--ghost owner__menu-remove"
+                  onClick={() =>
+                    setForm((f) => ({
+                      ...f,
+                      menu: f.menu.length > 1
+                        ? f.menu.filter((x) => x.key !== row.key)
+                        : [emptyMenuRow()],
+                    }))
+                  }
+                >
+                  Убрать
+                </button>
+              </div>
+              <div className="owner__item-addons">
+                <p className="owner__hint owner__hint--tight">
+                  Добавки к «{row.title.trim() || "товару"}» — необязательно.
+                </p>
+                {row.addons.map((a) => (
+                  <div className="owner__menu-edit-row" key={a.key}>
+                    <label className="field">
+                      <span>Добавка</span>
+                      <input
+                        value={a.title}
+                        onChange={(e) => updateAddon(row.key, a.key, { title: e.target.value })}
+                        placeholder="Овсяное молоко"
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Цена, ₽</span>
+                      <input
+                        inputMode="decimal"
+                        value={a.price}
+                        onChange={(e) => updateAddon(row.key, a.key, { price: e.target.value })}
+                        placeholder="60"
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Готовить, сек</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={a.prep}
+                        onChange={(e) => updateAddon(row.key, a.key, { prep: e.target.value })}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="button button--ghost owner__menu-remove"
+                      onClick={() =>
+                        updateRow(row.key, {
+                          addons: row.addons.filter((x) => x.key !== a.key),
+                        })
+                      }
+                    >
+                      Убрать
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="button button--ghost"
+                  onClick={() =>
+                    updateRow(row.key, { addons: [...row.addons, emptyAddonRow()] })
+                  }
+                >
+                  + Добавка
+                </button>
+              </div>
             </div>
           ))}
           <button
@@ -1093,6 +1218,7 @@ function PointRow({
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [resubmitBusy, setResubmitBusy] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const cap = point.capacity_config ?? {
     work_start: "08:00",
     work_end: "20:00",
@@ -1108,11 +1234,32 @@ function PointRow({
         method: "POST",
         token: loadTokens()?.access,
       });
-      await onChanged("Точка снова отправлена на проверку — появится в приложении после подтверждения.");
+      await onChanged("Точка снова отправлена на проверку (обычно 1–2 дня) — появится в приложении после подтверждения.");
     } catch (err) {
       await onChanged(err instanceof Error ? err.message : "не удалось отправить на проверку");
     } finally {
       setResubmitBusy(false);
+    }
+  }
+
+  async function remove() {
+    if (!window.confirm(
+      `Удалить точку «${point.title}»? Она исчезнет из кабинета, приложения и карты. ` +
+      "История заказов сохранится в аналитике.",
+    )) {
+      return;
+    }
+    setDeleteBusy(true);
+    try {
+      await api(`/admin/points/${point.id}`, {
+        method: "DELETE",
+        token: loadTokens()?.access,
+      });
+      await onChanged("Точка удалена.");
+    } catch (err) {
+      await onChanged(err instanceof Error ? err.message : "не удалось удалить точку");
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -1152,12 +1299,20 @@ function PointRow({
           >
             {menuOpen ? "Скрыть меню" : "Товары и добавки"}
           </button>
+          <button
+            type="button"
+            className="button button--ghost owner__danger"
+            disabled={deleteBusy}
+            onClick={() => void remove()}
+          >
+            {deleteBusy ? "Удаляем…" : "Удалить"}
+          </button>
         </div>
       </div>
       {status === "pending" && (
         <p className="owner__hint owner__hint--tight">
-          Проверяем адрес и пин на карте. После подтверждения точка появится
-          в приложении у гостей.
+          Проверяем адрес и пин на карте — обычно 1–2 дня. После подтверждения
+          точка появится в приложении у гостей.
         </p>
       )}
       {status === "rejected" && (

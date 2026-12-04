@@ -21,12 +21,24 @@ func seedKDS(t *testing.T, e *testEnv) (pointID, menuA, menuB, baristaAccess, cl
 	t.Helper()
 	ctx := context.Background()
 
+	// Владелец нужен для настроек кофейни: отмена заказов разрешена, иначе
+	// тесты отмены получат 409 cancel_disabled. Владелец приложения не видит.
+	var ownerID string
+	if err := e.pool.QueryRow(ctx,
+		`INSERT INTO users (email, role, password_hash, cancel_enabled)
+		 VALUES ($1, 'owner', $2, true) RETURNING id`,
+		uniqueEmail(), "$argon2id$v=19$m=65536,t=3,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+	).Scan(&ownerID); err != nil {
+		t.Fatalf("seed owner: %v", err)
+	}
+
 	// Круглосуточная точка: иначе тесты зависят от времени прогона
 	// (вне рабочих часов движок ёмкости переносит окно на следующее открытие).
 	if err := e.pool.QueryRow(ctx,
-		`INSERT INTO points (title, address, capacity_config, verification_status)
-		 VALUES ('Точка KDS', 'ул. КДС 1', '{"work_start":"00:00","work_end":"24:00"}', 'approved')
+		`INSERT INTO points (title, address, capacity_config, verification_status, owner_id)
+		 VALUES ('Точка KDS', 'ул. КДС 1', '{"work_start":"00:00","work_end":"24:00"}', 'approved', $1)
 		 RETURNING id`,
+		ownerID,
 	).Scan(&pointID); err != nil {
 		t.Fatalf("seed point: %v", err)
 	}
@@ -270,7 +282,7 @@ func TestKDSBoardE2E(t *testing.T) {
 		"items":    []map[string]any{{"menu_item_id": menuA, "qty": 1}},
 	})
 	cancelledID := cancelResp["id"].(string)
-	if status, resp := e.doJSON(t, "POST", "/barista/orders/"+cancelledID+"/status", baristaAccess, map[string]string{"status": "cancelled"}); status != http.StatusOK {
+	if status, resp := e.doJSON(t, "POST", "/barista/orders/"+cancelledID+"/status", baristaAccess, map[string]string{"status": "cancelled", "reason": "тестовая причина"}); status != http.StatusOK {
 		t.Fatalf("paid→cancelled: %d: %v", status, resp)
 	}
 
@@ -375,7 +387,7 @@ func TestOrderStatusRollbackE2E(t *testing.T) {
 	// отмена и возврат в работу
 	other := makeOrder(t, e, clientAccess, pointID, menuA, "")
 	otherID := other["id"].(string)
-	if status, resp := e.doJSON(t, "POST", "/barista/orders/"+otherID+"/status", baristaAccess, map[string]string{"status": "cancelled"}); status != http.StatusOK {
+	if status, resp := e.doJSON(t, "POST", "/barista/orders/"+otherID+"/status", baristaAccess, map[string]string{"status": "cancelled", "reason": "тестовая причина"}); status != http.StatusOK {
 		t.Fatalf("paid→cancelled: %d: %v", status, resp)
 	}
 	if status, resp := e.doJSON(t, "POST", "/barista/orders/"+otherID+"/status", baristaAccess, map[string]string{"status": "paid"}); status != http.StatusOK {
@@ -397,6 +409,191 @@ func TestOrderStatusRollbackE2E(t *testing.T) {
 	}
 }
 
+// Тест: отмена управляется владельцем. Без причины нельзя, при выключенной
+// настройке нельзя, но просроченный готовый заказ можно утилизировать.
+func TestCancelRulesE2E(t *testing.T) {
+	e := newTestEnv(t)
+	e.srv = httptest.NewServer(e.handler)
+	t.Cleanup(e.srv.Close)
+
+	pointID, menuA, _, baristaAccess, clientAccess := seedKDS(t, e)
+	order := makeOrder(t, e, clientAccess, pointID, menuA, "")
+	orderID := order["id"].(string)
+
+	// Причина обязательна даже при включённой отмене.
+	if status, resp := e.doJSON(t, "POST", "/barista/orders/"+orderID+"/status", baristaAccess, map[string]string{"status": "cancelled"}); status != http.StatusBadRequest {
+		t.Fatalf("отмена без причины: ждём 400, получили %d: %v", status, resp)
+	}
+
+	// Владелец выключает отмену.
+	if _, err := e.pool.Exec(context.Background(), `
+		UPDATE users SET cancel_enabled = false
+		WHERE id = (SELECT owner_id FROM points WHERE id = $1)`, pointID,
+	); err != nil {
+		t.Fatalf("disable cancel: %v", err)
+	}
+	if status, resp := e.doJSON(t, "POST", "/barista/orders/"+orderID+"/status", baristaAccess, map[string]string{"status": "cancelled", "reason": "нет молока"}); status != http.StatusConflict {
+		t.Fatalf("отмена при выключенной настройке: ждём 409, получили %d: %v", status, resp)
+	}
+
+	// Доводим до «готов» и убеждаемся, что до истечения окна отмена всё ещё закрыта.
+	for _, next := range []string{"in_production", "ready"} {
+		if status, resp := e.doJSON(t, "POST", "/barista/orders/"+orderID+"/status", baristaAccess, map[string]string{"status": next}); status != http.StatusOK {
+			t.Fatalf("переход %s: %d: %v", next, status, resp)
+		}
+	}
+	if status, resp := e.doJSON(t, "POST", "/barista/orders/"+orderID+"/status", baristaAccess, map[string]string{"status": "cancelled", "reason": "нет молока"}); status != http.StatusConflict {
+		t.Fatalf("отмена готового до окна: ждём 409, получили %d: %v", status, resp)
+	}
+
+	// Окно выдачи истекло — утилизация разрешена без настройки владельца.
+	if _, err := e.pool.Exec(context.Background(),
+		`UPDATE orders SET ready_at = now() - interval '11 minutes' WHERE id = $1`, orderID,
+	); err != nil {
+		t.Fatalf("backdate ready_at: %v", err)
+	}
+	status, resp := e.doJSON(t, "POST", "/barista/orders/"+orderID+"/status", baristaAccess, map[string]string{"status": "cancelled", "reason": "гость не пришёл"})
+	if status != http.StatusOK {
+		t.Fatalf("утилизация просроченного: ждём 200, получили %d: %v", status, resp)
+	}
+	if got := resp["cancel_reason"]; got != "гость не пришёл" {
+		t.Fatalf("причина отмены не сохранилась: %v", resp)
+	}
+
+	// В очереди настройка отмены тоже видна приложению.
+	status, resp = e.doJSON(t, "GET", "/barista/queue", baristaAccess, nil)
+	if status != http.StatusOK {
+		t.Fatalf("queue: %d: %v", status, resp)
+	}
+	if got, ok := resp["cancel_enabled"].(bool); !ok || got {
+		t.Fatalf("queue: cancel_enabled должен быть false: %v", resp["cancel_enabled"])
+	}
+}
+
+// Тест: точку нельзя удалить с активными заказами; после закрытия — можно,
+// и она исчезает из кабинета и приложения (мягкое удаление).
+func TestPointDeleteE2E(t *testing.T) {
+	e := newTestEnv(t)
+	e.srv = httptest.NewServer(e.handler)
+	t.Cleanup(e.srv.Close)
+
+	pointID, menuA, _, _, clientAccess := seedKDS(t, e)
+
+	var ownerID string
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT owner_id FROM points WHERE id = $1`, pointID,
+	).Scan(&ownerID); err != nil {
+		t.Fatalf("owner of point: %v", err)
+	}
+	ownerAccess, err := auth.IssueAccessToken(e.cfg, ownerID, "owner", "owner-delete@test.coffeely")
+	if err != nil {
+		t.Fatalf("owner token: %v", err)
+	}
+
+	order := makeOrder(t, e, clientAccess, pointID, menuA, "")
+	if status, resp := e.doJSON(t, "DELETE", "/admin/points/"+pointID, ownerAccess, nil); status != http.StatusConflict {
+		t.Fatalf("удаление точки с активным заказом: ждём 409, получили %d: %v", status, resp)
+	}
+
+	// Закрываем заказ баристой и удаляем точку.
+	var baristaID string
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT user_id FROM barista_points WHERE point_id = $1`, pointID,
+	).Scan(&baristaID); err != nil {
+		t.Fatalf("barista of point: %v", err)
+	}
+	baristaAccess, err := auth.IssueAccessToken(e.cfg, baristaID, "barista", "barista-delete@test.coffeely")
+	if err != nil {
+		t.Fatalf("barista token: %v", err)
+	}
+	if status, resp := e.doJSON(t, "POST", "/barista/orders/"+order["id"].(string)+"/status",
+		baristaAccess, map[string]string{"status": "cancelled", "reason": "тест"}); status != http.StatusOK {
+		t.Fatalf("cancel before delete: %d: %v", status, resp)
+	}
+
+	if status, resp := e.doJSON(t, "DELETE", "/admin/points/"+pointID, ownerAccess, nil); status != http.StatusNoContent {
+		t.Fatalf("delete point: ждём 204, получили %d: %v", status, resp)
+	}
+
+	status, resp := e.doJSON(t, "GET", "/admin/points", ownerAccess, nil)
+	if status != http.StatusOK {
+		t.Fatalf("admin points: %d", status)
+	}
+	if _, ok := findPoint(resp["points"], pointID); ok {
+		t.Fatal("удалённая точка осталась в кабинете")
+	}
+	status, resp = e.doJSON(t, "GET", "/points", clientAccess, nil)
+	if status != http.StatusOK {
+		t.Fatalf("points: %d", status)
+	}
+	if _, ok := findPoint(resp["points"], pointID); ok {
+		t.Fatal("удалённая точка осталась в приложении")
+	}
+}
+
+// Тест: заказ, приготовленный вовремя, но забранный гостем поздно, не считается
+// промахом. Метрика смотрит на ready_at, а не на момент выдачи.
+func TestLatePickupNotDeadlineMissE2E(t *testing.T) {
+	e := newTestEnv(t)
+	e.srv = httptest.NewServer(e.handler)
+	t.Cleanup(e.srv.Close)
+
+	pointID, menuA, _, baristaAccess, clientAccess := seedKDS(t, e)
+	order := makeOrder(t, e, clientAccess, pointID, menuA, "")
+	orderID := order["id"].(string)
+	for _, next := range []string{"in_production", "ready"} {
+		if status, resp := e.doJSON(t, "POST", "/barista/orders/"+orderID+"/status", baristaAccess, map[string]string{"status": next}); status != http.StatusOK {
+			t.Fatalf("переход %s: %d: %v", next, status, resp)
+		}
+	}
+
+	// Готовый заказ не должен светиться «промахом»: дедлайн производства уже
+	// неактуален, важно окно выдачи.
+	status, resp := e.doJSON(t, "GET", "/barista/queue", baristaAccess, nil)
+	if status != http.StatusOK {
+		t.Fatalf("queue: %d: %v", status, resp)
+	}
+	var readyEntry map[string]any
+	for _, raw := range resp["orders"].([]any) {
+		entry := raw.(map[string]any)
+		if entry["id"] == orderID {
+			readyEntry = entry
+		}
+	}
+	if readyEntry == nil {
+		t.Fatalf("готовый заказ не найден в очереди: %v", resp)
+	}
+	if readyEntry["urgency"] != "" {
+		t.Fatalf("готовый заказ не должен иметь срочность дедлайна: %v", readyEntry)
+	}
+	if readyEntry["pickup_seconds_left"].(float64) <= 0 || readyEntry["pickup_deadline_at"] == "" {
+		t.Fatalf("готовый заказ без окна выдачи: %v", readyEntry)
+	}
+
+	// Гость пришёл поздно: начало окна и готовность в прошлом, но готовность
+	// раньше окна — промаха нет.
+	if _, err := e.pool.Exec(context.Background(), `
+		UPDATE orders
+		SET pickup_slot_start = now() - interval '10 minutes',
+		    pickup_slot_end = now() - interval '5 minutes',
+		    ready_at = now() - interval '11 minutes'
+		WHERE id = $1`, orderID,
+	); err != nil {
+		t.Fatalf("backdate ready/slot: %v", err)
+	}
+	if status, resp := e.doJSON(t, "POST", "/barista/orders/"+orderID+"/status", baristaAccess, map[string]string{"status": "given_out"}); status != http.StatusOK {
+		t.Fatalf("given_out: %d: %v", status, resp)
+	}
+
+	status, resp = e.doJSON(t, "GET", "/barista/metrics", baristaAccess, nil)
+	if status != http.StatusOK {
+		t.Fatalf("metrics: %d: %v", status, resp)
+	}
+	if resp["on_time"].(float64) != 1 || resp["missed"].(float64) != 0 {
+		t.Fatalf("поздняя выдача не должна быть промахом: %v", resp)
+	}
+}
+
 // Тест: промах дедлайна фиксируется и попадает в метрики.
 func TestDeadlineMissE2E(t *testing.T) {
 	e := newTestEnv(t)
@@ -406,12 +603,17 @@ func TestDeadlineMissE2E(t *testing.T) {
 	pointID, menuA, _, baristaAccess, clientAccess := seedKDS(t, e)
 	order := makeOrder(t, e, clientAccess, pointID, menuA, "")
 	orderID := order["id"].(string)
-	// Дедлайн в прошлом: клиент не может заказать в прошлое, поэтому двигаем
-	// дедлайн напрямую в БД — проверяем фиксацию промаха к моменту given_out.
+	// Окно выдачи в прошлом: клиент не может заказать в прошлое, поэтому
+	// двигаем окно напрямую в БД. Метрика смотрит на момент готовности:
+	// если бариста нажал «Готов» после начала окна — это промах.
 	if _, err := e.pool.Exec(context.Background(),
-		`UPDATE orders SET deadline_at = now() - interval '1 hour' WHERE id = $1`, orderID,
+		`UPDATE orders
+		 SET deadline_at = now() - interval '1 hour',
+		     pickup_slot_start = now() - interval '1 hour',
+		     pickup_slot_end = now() - interval '50 minutes'
+		 WHERE id = $1`, orderID,
 	); err != nil {
-		t.Fatalf("backdate deadline: %v", err)
+		t.Fatalf("backdate pickup window: %v", err)
 	}
 
 	for _, next := range []string{"in_production", "ready", "given_out"} {

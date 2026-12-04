@@ -1,0 +1,9 @@
+BEGIN;
+
+ALTER TABLE orders DROP COLUMN IF EXISTS ready_at;
+ALTER TABLE orders DROP COLUMN IF EXISTS cancel_reason;
+DROP INDEX IF EXISTS points_owner_alive_idx;
+ALTER TABLE points DROP COLUMN IF EXISTS deleted_at;
+ALTER TABLE users DROP COLUMN IF EXISTS cancel_enabled;
+
+COMMIT;

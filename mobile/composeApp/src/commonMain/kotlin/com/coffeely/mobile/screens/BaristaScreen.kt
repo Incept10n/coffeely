@@ -35,6 +35,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,11 +79,17 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     var cancelCandidate by remember { mutableStateOf<QueueEntryDto?>(null) }
+    var cancelEnabled by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     suspend fun refresh() {
         api.queue().fold(
-            { entries = it.orders; pointId = it.point_id; error = null },
+            {
+                entries = it.orders
+                pointId = it.point_id
+                cancelEnabled = it.cancel_enabled
+                error = null
+            },
             { error = it.message },
         )
     }
@@ -122,9 +129,9 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
         }
     }
 
-    fun act(entry: QueueEntryDto, next: String) {
+    fun act(entry: QueueEntryDto, next: String, reason: String = "") {
         scope.launch {
-            api.setStatus(entry.id, next).fold(
+            api.setStatus(entry.id, next, reason).fold(
                 { refresh() },
                 { error = it.message; refresh() }, // 409 bad_transition — борда сходится сама
             )
@@ -171,7 +178,7 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
             }
             if (fresh.isEmpty()) item { MutedNote("— пока тихо") }
             items(fresh, key = { it.id }) { entry ->
-                KdsCard(entry, pulse, Modifier.animateItem(), ::act) { cancelCandidate = it }
+                KdsCard(entry, pulse, Modifier.animateItem(), ::act, cancelEnabled) { cancelCandidate = it }
             }
 
             item {
@@ -179,7 +186,7 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
             }
             if (cooking.isEmpty()) item { MutedNote("— пусто") }
             items(cooking, key = { it.id }) { entry ->
-                KdsCard(entry, 1f, Modifier.animateItem(), ::act) { cancelCandidate = it }
+                KdsCard(entry, 1f, Modifier.animateItem(), ::act, cancelEnabled) { cancelCandidate = it }
             }
 
             item {
@@ -187,7 +194,7 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
             }
             if (readyList.isEmpty()) item { MutedNote("— пусто") }
             items(readyList, key = { it.id }) { entry ->
-                KdsCard(entry, 1f, Modifier.animateItem(), ::act) { cancelCandidate = it }
+                KdsCard(entry, 1f, Modifier.animateItem(), ::act, cancelEnabled) { cancelCandidate = it }
             }
 
             item {
@@ -195,28 +202,75 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
             }
             if (archive.isEmpty()) item { MutedNote("— закрытых заказов пока нет") }
             items(archive, key = { it.id }) { entry ->
-                KdsCard(entry, 1f, Modifier.animateItem(), ::act) { cancelCandidate = it }
+                KdsCard(entry, 1f, Modifier.animateItem(), ::act, cancelEnabled) { cancelCandidate = it }
             }
         }
         }
     }
 
-    // Отмена — второй ответ на новый заказ; подтверждение против случайного тапа.
+    // Отмена — второй ответ на заказ. Владелец включает её в настройках
+    // кофейни; причина обязательна, иначе гость не поймёт, что случилось.
     cancelCandidate?.let { candidate ->
-        AlertDialog(
-            onDismissRequest = { cancelCandidate = null },
-            title = { Text("Отменить заказ №${candidate.number}?") },
-            text = { Text("Гость увидит «отменён». Отмена засчитывается как ответ баристы.") },
-            confirmButton = {
-                TextButton(onClick = { cancelCandidate = null; act(candidate, "cancelled") }) {
-                    Text("Отменить заказ")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { cancelCandidate = null }) { Text("Оставить") }
+        CancelOrderDialog(
+            candidate = candidate,
+            onDismiss = { cancelCandidate = null },
+            onConfirm = { reason ->
+                cancelCandidate = null
+                act(candidate, "cancelled", reason)
             },
         )
     }
+}
+
+@Composable
+private fun CancelOrderDialog(
+    candidate: QueueEntryDto,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var reason by remember(candidate.id) { mutableStateOf("") }
+    val trimmed = reason.trim()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Отменить заказ №${candidate.number}?") },
+        text = {
+            Column {
+                Text(
+                    "Гость увидит «отменён» и причину. Отмена засчитывается как ответ баристы.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { if (it.length <= 500) reason = it },
+                    label = { Text("Причина отмены (обязательно)") },
+                    placeholder = { Text("например: закончилось молоко") },
+                    minLines = 2,
+                    isError = trimmed.isEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (trimmed.isEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Без причины отменить нельзя.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(trimmed) },
+                enabled = trimmed.isNotEmpty(),
+            ) {
+                Text("Отменить заказ")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Оставить") }
+        },
+    )
 }
 
 // rememberNewPulse — дышащая альфа: рамка и метка «новый» светятся-мигают,
@@ -267,9 +321,12 @@ private fun KdsCard(
     pulse: Float,
     modifier: Modifier = Modifier,
     onAct: (QueueEntryDto, String) -> Unit,
+    cancelEnabled: Boolean,
     onCancel: (QueueEntryDto) -> Unit,
 ) {
     val closed = entry.status == "given_out" || entry.status == "cancelled"
+    val canCancel = entry.status in setOf("paid", "in_production", "ready") &&
+        (cancelEnabled || (entry.status == "ready" && entry.pickup_seconds_left <= 0))
     val accent = when (entry.status) {
         "paid" -> KdsNew
         "in_production" -> KdsCooking
@@ -317,6 +374,26 @@ private fun KdsCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = muted,
             )
+            if (entry.status == "ready") {
+                Text(
+                    if (entry.pickup_seconds_left > 0) {
+                        "забрать до ${hhmm(entry.pickup_deadline_at)} · " +
+                            "осталось ${pickupCountdown(entry.pickup_seconds_left)}"
+                    } else {
+                        "окно выдачи истекло — заказ можно утилизировать"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = if (entry.pickup_seconds_left > 0) KdsReady else MaterialTheme.colorScheme.error,
+                )
+            }
+            if (entry.status == "cancelled" && entry.cancel_reason.isNotBlank()) {
+                Text(
+                    "причина: ${entry.cancel_reason}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (entry.status == "paid" && entry.accept_by_at.isNotBlank()) {
                 Text(
                     "взять в работу к ${hhmm(entry.accept_by_at)}",
@@ -346,7 +423,9 @@ private fun KdsCard(
                     Button(onClick = { onAct(entry, "in_production") }, Modifier.weight(1f)) {
                         Text("Взять в работу")
                     }
-                    TextButton(onClick = { onCancel(entry) }) { Text("Отменить") }
+                    if (canCancel) {
+                        TextButton(onClick = { onCancel(entry) }) { Text("Отменить") }
+                    }
                 }
                 "in_production" -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { onAct(entry, "ready") }, Modifier.weight(1f)) {
@@ -354,12 +433,20 @@ private fun KdsCard(
                     }
                     // Ошибочно нажатый «Готов» возвращает заказ в работу.
                     TextButton(onClick = { onAct(entry, "paid") }) { Text("← Вернуть") }
+                    if (canCancel) {
+                        TextButton(onClick = { onCancel(entry) }) { Text("Отменить") }
+                    }
                 }
                 "ready" -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { onAct(entry, "given_out") }, Modifier.weight(1f)) {
                         Text("Выдан")
                     }
                     TextButton(onClick = { onAct(entry, "in_production") }) { Text("← Вернуть") }
+                    if (canCancel) {
+                        TextButton(onClick = { onCancel(entry) }) {
+                            Text(if (entry.pickup_seconds_left > 0) "Отменить" else "Утилизировать")
+                        }
+                    }
                 }
                 "given_out" -> TextButton(onClick = { onAct(entry, "ready") }) {
                     Text("← Вернуть к выдаче")
@@ -386,4 +473,10 @@ private fun urgencyColor(urgency: String): Color = when (urgency) {
     "now" -> Color(0xFFB26A00)
     "soon" -> Color(0xFF6F4E37)
     else -> Color(0xFF2E7D32)
+}
+
+// pickupCountdown — остаток окна выдачи в виде «M:SS».
+private fun pickupCountdown(seconds: Long): String {
+    val s = seconds.coerceAtLeast(0)
+    return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
 }

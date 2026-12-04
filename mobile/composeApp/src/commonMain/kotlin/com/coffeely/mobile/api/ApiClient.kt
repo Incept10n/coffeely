@@ -146,8 +146,8 @@ class ApiClient(baseUrl: String = platformApiBaseUrl()) {
         }
     }
 
-    suspend fun setStatus(orderId: String, status: String): Result<OrderDto> = runCatching {
-        postJson("/barista/orders/$orderId/status", StatusRequest(status))
+    suspend fun setStatus(orderId: String, status: String, reason: String = ""): Result<OrderDto> = runCatching {
+        postJson("/barista/orders/$orderId/status", StatusRequest(status, reason))
     }
 
     // --- транспорт ---

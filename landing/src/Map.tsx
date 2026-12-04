@@ -82,9 +82,6 @@ export default function PointsMap({
   const [tileError, setTileError] = useState(false);
   const [locating, setLocating] = useState(false);
   const [locateError, setLocateError] = useState<string | null>(null);
-  // Найденное местоположение: в режиме пикера из него одной кнопкой
-  // ставится пин — владелец стоит в кофейне и не ищет адрес вручную.
-  const [here, setHere] = useState<{ lat: number; lng: number } | null>(null);
   // Слой «вы здесь»: точка и круг точности живут отдельно от пинов кофеен,
   // чтобы обновление списка точек не стирало геолокацию.
   const hereRef = useRef<L.LayerGroup | null>(null);
@@ -310,7 +307,6 @@ export default function PointsMap({
         const group = hereRef.current;
         if (!group) return;
         const { latitude, longitude, accuracy } = pos.coords;
-        setHere({ lat: latitude, lng: longitude });
         // Минимум 40 м: на точных GPS-данных круг в 5 м визуально исчезает.
         const radius = Math.max(accuracy || 0, 40);
         group.clearLayers();
@@ -334,7 +330,6 @@ export default function PointsMap({
       },
       (err) => {
         setLocating(false);
-        setHere(null);
         setLocateError(
           err.code === err.PERMISSION_DENIED
             ? "Нет доступа к геолокации — разрешите его в настройках"
@@ -345,11 +340,7 @@ export default function PointsMap({
     );
   }
 
-  // Пикер владельца: поставить пин ровно там, где он находится сейчас.
-  function placePinHere() {
-    if (!here) return;
-    onChangeRef.current?.(here.lat, here.lng);
-  }
+  // Пикер владельца: клик по карте или перетаскивание пина задают координаты.
 
   return (
     <div className={`map-wrap${className ? ` ${className}` : ""}`} style={{ height }}>
@@ -376,11 +367,6 @@ export default function PointsMap({
           </svg>
           {locating ? "Ищем…" : "Найти меня"}
         </button>
-        {mode === "picker" && here && (
-          <button type="button" className="map-locate map-locate--pin" onClick={placePinHere}>
-            Поставить пин здесь
-          </button>
-        )}
         {locateError && (
           <div className="map-hint" role="status">
             {locateError}

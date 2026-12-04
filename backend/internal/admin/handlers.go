@@ -44,9 +44,10 @@ func (h *Handlers) RequireOwner(authenticate func(http.Handler) http.Handler) fu
 var hmRe = regexp.MustCompile(`^([01]?\d|2[0-3]):[0-5]\d$`)
 
 type menuItemReq struct {
-	Title       string `json:"title"`
-	PriceMinor  int64  `json:"price_minor"`
-	PrepSeconds int    `json:"prep_seconds"`
+	Title       string     `json:"title"`
+	PriceMinor  int64      `json:"price_minor"`
+	PrepSeconds int        `json:"prep_seconds"`
+	Addons      []addonReq `json:"addons"`
 }
 
 type addonReq struct {
@@ -171,7 +172,21 @@ func (h *Handlers) CreatePoint(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, httpx.ErrBadRequest)
 			return
 		}
-		menu = append(menu, MenuItem{Title: strings.TrimSpace(mi.Title), PriceMinor: mi.PriceMinor, PrepSeconds: mi.PrepSeconds})
+		addons := make([]Addon, 0, len(mi.Addons))
+		for _, a := range mi.Addons {
+			a.Title = strings.TrimSpace(a.Title)
+			if a.Title == "" || a.PriceMinor < 0 || a.PrepSeconds < 0 {
+				httpx.WriteError(w, httpx.ErrBadRequest)
+				return
+			}
+			addons = append(addons, Addon{Title: a.Title, PriceMinor: a.PriceMinor, PrepSeconds: a.PrepSeconds})
+		}
+		menu = append(menu, MenuItem{
+			Title:       strings.TrimSpace(mi.Title),
+			PriceMinor:  mi.PriceMinor,
+			PrepSeconds: mi.PrepSeconds,
+			Addons:      addons,
+		})
 	}
 
 	point, err := h.store.CreatePoint(r.Context(), session.UserID, req.Title, req.Address, req.Lat, req.Lng, cap, menu)
@@ -198,7 +213,8 @@ func (h *Handlers) ListPoints(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateProfileRequest struct {
-	BrandName *string `json:"brand_name"`
+	BrandName     *string `json:"brand_name"`
+	CancelEnabled *bool   `json:"cancel_enabled"`
 }
 
 // GET /admin/profile — настройки владельца (название кофейни).
@@ -216,8 +232,9 @@ func (h *Handlers) Profile(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, profile)
 }
 
-// PATCH /admin/profile — сохранить название кофейни. Точки сохраняют свои
-// названия: бренд один на кабинет, у точек — витринные имена.
+// PATCH /admin/profile — сохранить название кофейни и/или разрешение баристе
+// отменять заказы. Точки сохраняют свои названия: бренд один на кабинет,
+// у точек — витринные имена.
 func (h *Handlers) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	session, ok := auth.FromContext(r.Context())
 	if !ok {
@@ -229,16 +246,20 @@ func (h *Handlers) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if req.BrandName == nil {
+	if req.BrandName == nil && req.CancelEnabled == nil {
 		httpx.WriteError(w, httpx.ErrBadRequest)
 		return
 	}
-	brand := strings.TrimSpace(*req.BrandName)
-	if len([]rune(brand)) > 80 {
-		httpx.WriteError(w, httpx.ErrBadRequest)
-		return
+	patch := ProfilePatch{CancelEnabled: req.CancelEnabled}
+	if req.BrandName != nil {
+		brand := strings.TrimSpace(*req.BrandName)
+		if len([]rune(brand)) > 80 {
+			httpx.WriteError(w, httpx.ErrBadRequest)
+			return
+		}
+		patch.BrandName = &brand
 	}
-	profile, err := h.store.UpdateProfile(r.Context(), session.UserID, brand)
+	profile, err := h.store.UpdateProfile(r.Context(), session.UserID, patch)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -363,6 +384,21 @@ func (h *Handlers) ResubmitPoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, point)
+}
+
+// DELETE /admin/points/{id} — мягко удалить точку. История заказов остаётся
+// в аналитике, но точка исчезает из кабинета, приложения и карты.
+func (h *Handlers) DeletePoint(w http.ResponseWriter, r *http.Request) {
+	session, ok := auth.FromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, httpx.ErrUnauthorized)
+		return
+	}
+	if err := h.store.DeletePoint(r.Context(), session.UserID, r.PathValue("id")); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // GET /admin/points/{id}/menu — меню точки (включая скрытые позиции и добавки).

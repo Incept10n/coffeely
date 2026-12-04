@@ -582,6 +582,16 @@ p {
   gap: 0 16px;
 }
 
+/* Дети grid по умолчанию min-width:auto — длинное содержимое поля
+   расширяет колонку и вылезает за карточку. Разрешаем им сжиматься. */
+.owner__grid > *,
+.owner__menu-row > *,
+.owner__menu-edit-row > *,
+.owner__break-row > *,
+.owner__addon-add > * {
+  min-width: 0;
+}
+
 @media (max-width: 640px) {
   .owner__grid {
     grid-template-columns: 1fr;
@@ -593,6 +603,9 @@ p {
   flex-direction: column;
   gap: 6px;
   margin-bottom: 14px;
+  /* Поля внутри grid/flex не должны раздувать колонку своим содержимым:
+     иначе числовые поля и подписи вылезают за карточку на узких экранах. */
+  min-width: 0;
 }
 
 .field span {
@@ -603,6 +616,9 @@ p {
 .field input,
 .field select,
 .field textarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -841,6 +857,15 @@ p {
 
 .owner__menu-remove {
   margin-bottom: 14px;
+}
+
+.owner__danger {
+  color: #b3261e;
+  border-color: #e6b3ae;
+}
+
+.owner__danger:hover {
+  background: #fbeceb;
 }
 
 @media (max-width: 720px) {
@@ -1491,18 +1516,6 @@ p {
 .map-locate:disabled {
   cursor: progress;
   opacity: 0.75;
-}
-
-/* Вторая кнопка пикера: не конкурирует с основной, но заметна. */
-.map-locate--pin {
-  border-color: var(--espresso);
-  background: var(--espresso);
-  color: #fff;
-}
-
-.map-locate--pin:hover {
-  background: var(--espresso);
-  filter: brightness(1.08);
 }
 
 .map-locate--busy .map-locate__icon {

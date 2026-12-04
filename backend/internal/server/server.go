@@ -84,6 +84,7 @@ func NewWithMailer(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender
 	mux.Handle("POST /admin/points", ownerOnly(http.HandlerFunc(adminHandlers.CreatePoint)))
 	mux.Handle("GET /admin/points", ownerOnly(http.HandlerFunc(adminHandlers.ListPoints)))
 	mux.Handle("PATCH /admin/points/{id}", ownerOnly(http.HandlerFunc(adminHandlers.UpdatePoint)))
+	mux.Handle("DELETE /admin/points/{id}", ownerOnly(http.HandlerFunc(adminHandlers.DeletePoint)))
 	mux.Handle("POST /admin/points/{id}/resubmit", ownerOnly(http.HandlerFunc(adminHandlers.ResubmitPoint)))
 	mux.Handle("GET /admin/points/{id}/menu", ownerOnly(http.HandlerFunc(adminHandlers.ListMenu)))
 	mux.Handle("POST /admin/points/{id}/menu", ownerOnly(http.HandlerFunc(adminHandlers.CreateMenuItem)))

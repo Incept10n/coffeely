@@ -974,6 +974,13 @@ private fun OrdersScreen(api: ApiClient, onBack: () -> Unit, onOpen: (OrderDto) 
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                             )
+                            if (o.status == "cancelled" && o.cancel_reason.isNotBlank()) {
+                                Text(
+                                    "причина: ${o.cancel_reason}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                             if (o.status == "paid") {
                                 Text(
                                     if (o.accept_in_seconds > 0) {
@@ -987,7 +994,12 @@ private fun OrdersScreen(api: ApiClient, onBack: () -> Unit, onOpen: (OrderDto) 
                             }
                             if (o.status == "ready") {
                                 Text(
-                                    "заберите в течение $PICKUP_WINDOW_MINUTES минут",
+                                    if (o.pickup_seconds_left > 0) {
+                                        "заберите в течение $PICKUP_WINDOW_MINUTES минут · " +
+                                            "осталось ${pickupCountdown(o.pickup_seconds_left)}"
+                                    } else {
+                                        "окно выдачи истекло — заказ может быть утилизирован"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.error,
@@ -1098,7 +1110,18 @@ private fun OrderStatusScreen(
             )
             if (current.status == "ready") {
                 Spacer(Modifier.height(16.dp))
-                PickupWindowNotice()
+                PickupWindowNotice(
+                    secondsLeft = current.pickup_seconds_left,
+                    deadline = current.pickup_deadline_at,
+                )
+            }
+            if (current.status == "cancelled" && current.cancel_reason.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Причина: ${current.cancel_reason}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
             if (current.status == "paid") {
                 Spacer(Modifier.height(12.dp))
@@ -1153,7 +1176,11 @@ private fun pickupWindowShort(): String =
         "иначе мы, к сожалению, будем вынуждены его утилизировать."
 
 @Composable
-private fun PickupWindowNotice(modifier: Modifier = Modifier) {
+private fun PickupWindowNotice(
+    secondsLeft: Long,
+    deadline: String,
+    modifier: Modifier = Modifier,
+) {
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -1173,6 +1200,17 @@ private fun PickupWindowNotice(modifier: Modifier = Modifier) {
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
+                    if (secondsLeft > 0) {
+                        val until = if (deadline.isNotBlank()) " · до ${hhmm(deadline)}" else ""
+                        "Осталось ${pickupCountdown(secondsLeft)}$until"
+                    } else {
+                        "Время выдачи истекло — заказ может быть утилизирован."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
                     "После этого мы, к сожалению, будем вынуждены утилизировать " +
                         "заказ: свежесть кофе гарантируем только в этом окне.",
                     style = MaterialTheme.typography.bodySmall,
@@ -1180,6 +1218,12 @@ private fun PickupWindowNotice(modifier: Modifier = Modifier) {
             }
         }
     }
+}
+
+// pickupCountdown — остаток окна выдачи в виде «M:SS».
+private fun pickupCountdown(seconds: Long): String {
+    val s = seconds.coerceAtLeast(0)
+    return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
 }
 
 // baristaEtaText — ETA «бариста возьмёт заказ»: сколько осталось и к какому

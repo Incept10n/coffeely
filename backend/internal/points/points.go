@@ -268,7 +268,7 @@ func (s *Store) List(ctx context.Context, now time.Time) ([]Point, error) {
 			) a ON true
 			WHERE o.point_id = p.id AND o.status IN ('paid', 'in_production')
 		) q ON true
-		WHERE p.is_active AND p.verification_status = 'approved'
+		WHERE p.is_active AND p.verification_status = 'approved' AND p.deleted_at IS NULL
 		ORDER BY p.title`)
 	if err != nil {
 		return nil, fmt.Errorf("points: list: %w", err)
@@ -295,8 +295,11 @@ func (s *Store) List(ctx context.Context, now time.Time) ([]Point, error) {
 // Menu — доступные позиции точки вместе с добавками каждого товара.
 func (s *Store) Menu(ctx context.Context, pointID string) ([]MenuItem, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, title, price_minor, prep_seconds
-		FROM menu_items WHERE point_id = $1 AND is_available ORDER BY title`, pointID)
+		SELECT mi.id, mi.title, mi.price_minor, mi.prep_seconds
+		FROM menu_items mi
+		JOIN points p ON p.id = mi.point_id
+		WHERE mi.point_id = $1 AND mi.is_available AND p.deleted_at IS NULL
+		ORDER BY mi.title`, pointID)
 	if err != nil {
 		return nil, fmt.Errorf("points: menu: %w", err)
 	}
@@ -451,7 +454,8 @@ func pointConfigTx(ctx context.Context, tx pgx.Tx, pointID string) (CapacityConf
 	var tz string
 	err := tx.QueryRow(ctx,
 		`SELECT capacity_config, timezone FROM points
-		 WHERE id = $1 AND is_active AND verification_status = 'approved'`, pointID,
+		 WHERE id = $1 AND is_active AND verification_status = 'approved'
+		   AND deleted_at IS NULL`, pointID,
 	).Scan(&raw, &tz)
 	if err == pgx.ErrNoRows {
 		return CapacityConfig{}, nil, ErrPointNotFound

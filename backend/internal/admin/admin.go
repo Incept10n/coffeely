@@ -27,6 +27,9 @@ var (
 	ErrBaristaNotFound  = httpx.NewError(404, "barista_not_found", "бариста не найден")
 	ErrMenuItemMissing  = httpx.NewError(404, "menu_item_not_found", "позиция меню не найдена")
 	ErrAddonMissing     = httpx.NewError(404, "addon_not_found", "добавка не найдена")
+	// Точку с незакрытыми заказами не удаляем: гости и бариста должны сначала
+	// увидеть финал по каждому заказу, иначе заказы останутся «в работе» без точки.
+	ErrPointHasActiveOrders = httpx.NewError(409, "point_has_active_orders", "сначала завершите или отмените активные заказы точки")
 )
 
 // Point — точка кофейни владельца.
@@ -86,8 +89,12 @@ type Addon struct {
 }
 
 // Profile — настройки владельца, не привязанные к точке.
+//
+// CancelEnabled — общая настройка кофейни: разрешена ли баристе отмена
+// заказов. По умолчанию выключена, включает её владелец в кабинете.
 type Profile struct {
-	BrandName string `json:"brand_name"`
+	BrandName     string `json:"brand_name"`
+	CancelEnabled bool   `json:"cancel_enabled"`
 }
 
 // Break — перерыв в работе точки ("HH:MM" локального времени точки).
@@ -126,12 +133,23 @@ func (s *Store) CreatePoint(ctx context.Context, ownerID, title, address string,
 		return p, fmt.Errorf("admin: point insert: %w", err)
 	}
 	for _, mi := range menu {
-		if _, err := tx.Exec(ctx, `
+		var menuItemID string
+		if err := tx.QueryRow(ctx, `
 			INSERT INTO menu_items (point_id, title, price_minor, prep_seconds)
-			VALUES ($1, $2, $3, $4)`,
+			VALUES ($1, $2, $3, $4)
+			RETURNING id`,
 			p.ID, mi.Title, mi.PriceMinor, mi.PrepSeconds,
-		); err != nil {
+		).Scan(&menuItemID); err != nil {
 			return p, fmt.Errorf("admin: menu insert: %w", err)
+		}
+		for _, a := range mi.Addons {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO addons (menu_item_id, title, price_minor, prep_seconds)
+				VALUES ($1, $2, $3, $4)`,
+				menuItemID, a.Title, a.PriceMinor, a.PrepSeconds,
+			); err != nil {
+				return p, fmt.Errorf("admin: addon insert: %w", err)
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -145,7 +163,7 @@ func (s *Store) ListPoints(ctx context.Context, ownerID string) ([]Point, error)
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, title, COALESCE(address, ''), lat, lng, capacity_config, is_active,
 		       verification_status, verification_note, verification_requested_at::text
-		FROM points WHERE owner_id = $1
+		FROM points WHERE owner_id = $1 AND deleted_at IS NULL
 		ORDER BY created_at`, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("admin: points list: %w", err)
@@ -193,7 +211,7 @@ func (s *Store) UpdatePoint(ctx context.Context, ownerID, pointID string, patch 
 	var capacityRaw []byte
 	err = tx.QueryRow(ctx, `
 		SELECT id, title, COALESCE(address, ''), lat, lng, capacity_config, is_active
-		FROM points WHERE id = $1 AND owner_id = $2
+		FROM points WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL
 		FOR UPDATE`, pointID, ownerID,
 	).Scan(&p.ID, &p.Title, &p.Address, &p.Lat, &p.Lng, &capacityRaw, &p.IsActive)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -288,6 +306,7 @@ func (s *Store) ResubmitPoint(ctx context.Context, ownerID, pointID string) (Poi
 		    verification_requested_at = now(),
 		    verification_reviewed_at = NULL
 		WHERE id = $1 AND owner_id = $2 AND verification_status = 'rejected'
+		  AND deleted_at IS NULL
 		RETURNING id, title, COALESCE(address, ''), lat, lng, capacity_config, is_active,
 		          verification_status, verification_note, verification_requested_at::text`,
 		pointID, ownerID,
@@ -296,7 +315,7 @@ func (s *Store) ResubmitPoint(ctx context.Context, ownerID, pointID string) (Poi
 	if errors.Is(err, pgx.ErrNoRows) {
 		var status string
 		loadErr := s.pool.QueryRow(ctx,
-			`SELECT verification_status FROM points WHERE id = $1 AND owner_id = $2`,
+			`SELECT verification_status FROM points WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL`,
 			pointID, ownerID).Scan(&status)
 		if errors.Is(loadErr, pgx.ErrNoRows) {
 			return p, ErrPointNotFound
@@ -312,11 +331,61 @@ func (s *Store) ResubmitPoint(ctx context.Context, ownerID, pointID string) (Poi
 	return p, nil
 }
 
+// DeletePoint — мягкое удаление точки. Жёсткое удаление сломало бы историю:
+// на точку ссылаются заказы, журнал событий и метрики. Поэтому точка получает
+// deleted_at, исчезает из кабинета, приложения и карты, а её заказы остаются
+// в аналитике. Бариста отвязываются от точки: аккаунты не удаляем, иначе
+// пропадёт авторство в журнале событий.
+func (s *Store) DeletePoint(ctx context.Context, ownerID, pointID string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("admin: point delete tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var id string
+	err = tx.QueryRow(ctx, `
+		SELECT id FROM points
+		WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL
+		FOR UPDATE`, pointID, ownerID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrPointNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("admin: point delete load: %w", err)
+	}
+
+	var active int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FROM orders
+		WHERE point_id = $1 AND status IN ('created', 'paid', 'in_production', 'ready')`,
+		pointID).Scan(&active); err != nil {
+		return fmt.Errorf("admin: point delete active orders: %w", err)
+	}
+	if active > 0 {
+		return ErrPointHasActiveOrders
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE points SET deleted_at = now(), is_active = false WHERE id = $1`,
+		pointID); err != nil {
+		return fmt.Errorf("admin: point delete: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM barista_points WHERE point_id = $1`, pointID); err != nil {
+		return fmt.Errorf("admin: point delete baristas: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("admin: point delete commit: %w", err)
+	}
+	return nil
+}
+
 // PointOwnedBy — точка принадлежит владельцу? (перед привязкой баристы и меню)
 func (s *Store) PointOwnedBy(ctx context.Context, ownerID, pointID string) (bool, error) {
 	var ok bool
 	err := s.pool.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM points WHERE id = $1 AND owner_id = $2)`,
+		`SELECT EXISTS (SELECT 1 FROM points WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL)`,
 		pointID, ownerID,
 	).Scan(&ok)
 	return ok, err
@@ -379,7 +448,7 @@ func (s *Store) ListBaristas(ctx context.Context, ownerID string) ([]Barista, er
 		FROM barista_points bp
 		JOIN users u ON u.id = bp.user_id
 		JOIN points p ON p.id = bp.point_id
-		WHERE p.owner_id = $1
+		WHERE p.owner_id = $1 AND p.deleted_at IS NULL
 		ORDER BY bp.created_at DESC`, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("admin: baristas list: %w", err)
@@ -727,26 +796,35 @@ func (s *Store) DeleteAddon(ctx context.Context, ownerID, addonID string) error 
 	return nil
 }
 
-// Profile — настройки владельца (название кофейни).
+// Profile — настройки владельца (название кофейни и отмена заказов).
 func (s *Store) Profile(ctx context.Context, ownerID string) (Profile, error) {
 	var p Profile
 	err := s.pool.QueryRow(ctx,
-		`SELECT brand_name FROM users WHERE id = $1 AND role = 'owner'`, ownerID,
-	).Scan(&p.BrandName)
+		`SELECT brand_name, cancel_enabled FROM users WHERE id = $1 AND role = 'owner'`, ownerID,
+	).Scan(&p.BrandName, &p.CancelEnabled)
 	if err != nil {
 		return p, fmt.Errorf("admin: profile: %w", err)
 	}
 	return p, nil
 }
 
-// UpdateProfile — сохраняет название кофейни.
-func (s *Store) UpdateProfile(ctx context.Context, ownerID, brandName string) (Profile, error) {
+// ProfilePatch — частичное изменение настроек кофейни.
+type ProfilePatch struct {
+	BrandName     *string
+	CancelEnabled *bool
+}
+
+// UpdateProfile — сохраняет название кофейни и/или разрешение на отмену заказов.
+func (s *Store) UpdateProfile(ctx context.Context, ownerID string, patch ProfilePatch) (Profile, error) {
 	var p Profile
 	err := s.pool.QueryRow(ctx, `
-		UPDATE users SET brand_name = $2
+		UPDATE users
+		SET brand_name = COALESCE($2, brand_name),
+		    cancel_enabled = COALESCE($3, cancel_enabled)
 		WHERE id = $1 AND role = 'owner'
-		RETURNING brand_name`, ownerID, brandName,
-	).Scan(&p.BrandName)
+		RETURNING brand_name, cancel_enabled`,
+		ownerID, patch.BrandName, patch.CancelEnabled,
+	).Scan(&p.BrandName, &p.CancelEnabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, httpx.ErrForbidden
 	}
