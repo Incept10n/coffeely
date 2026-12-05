@@ -2890,6 +2890,67 @@ function oaDuration(seconds: number): string {
   return m > 0 ? `${h} ч ${m} мин` : `${h} ч`;
 }
 
+// Столбцы с явной высотой в пикселях, а не в процентах: в кабинете владельца
+// процентная высота внутри flex-контейнера схлопывалась, и график выглядел
+// пустым. Для длинного окна (90 дней) включаем горизонтальную прокрутку.
+type OwnerBarItem = { id: string; value: number; label?: string; title: string };
+
+function OwnerBars({ items }: { items: OwnerBarItem[] }) {
+  const max = Math.max(1, ...items.map((i) => i.value));
+  const chartHeight = 132;
+  const dense = items.length > 40;
+  return (
+    <div className="admin__chart">
+      <div className="admin__bars" style={dense ? { overflowX: "auto" } : undefined}>
+        {items.map((it) => (
+          <div
+            className="admin__bar-wrap"
+            key={it.id}
+            title={it.title}
+            style={dense ? { minWidth: 8 } : undefined}
+          >
+            <div
+              className={`admin__bar${it.value === 0 ? " admin__bar--zero" : ""}`}
+              style={{
+                height: `${Math.max(2, Math.round((it.value / max) * chartHeight))}px`,
+              }}
+            />
+            {it.label ? <span className="admin__bar-label">{it.label}</span> : null}
+          </div>
+        ))}
+      </div>
+      <p className="admin__chart-readout">
+        {items.length === 0 ? "Нет данных за период" : `максимум: ${max}`}
+      </p>
+    </div>
+  );
+}
+
+function ownerCsv(rows: (string | number)[][]): string {
+  return rows
+    .map((row) =>
+      row
+        .map((cell) => {
+          const s = String(cell ?? "");
+          return /[";\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+        })
+        .join(";"),
+    )
+    .join("\r\n");
+}
+
+function ownerDownloadCsv(name: string, rows: (string | number)[][]) {
+  const blob = new Blob([`\uFEFF${ownerCsv(rows)}`], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 // Отдельная страница владельца: базовая аналитика, которая важна ему самому.
 // Это не внутренняя админка создателей и не CRM-биллинг — только свои точки.
 function OwnerAnalytics() {
@@ -2955,7 +3016,79 @@ function OwnerAnalytics() {
   }
 
   const t = data?.totals;
-  const maxDaily = Math.max(1, ...(data?.daily ?? []).map((d) => d.orders));
+
+  // Отчёты собираются из уже загруженной аналитики: у владельца нет отдельного
+  // BI, но выгрузку в Excel он должен получать так же, как внутренняя админка.
+  function exportAll() {
+    if (!data) return;
+    const tot = data.totals;
+    const rows: (string | number)[][] = [
+      ["coffeely — отчёт владельца"],
+      ["Период", `${data.window.from} — ${data.window.to}`, `${data.window.days} дней`],
+      [],
+      ["Показатель", "Значение"],
+      ["Заказы", tot.orders],
+      ["Выдано", tot.given_out],
+      ["Отменено", tot.cancelled],
+      ["Утилизировано", tot.utilized],
+      ["Выручка, ₽", Math.round(tot.revenue_minor / 100)],
+      ["Средний чек, ₽", Math.round(tot.aov_minor / 100)],
+      ["Дедлайн, %", tot.on_time_pct],
+      ["Промахи дедлайна", tot.missed],
+      ["Повторные гости, %", tot.repeat_rate_pct],
+      ["Среднее производство, сек", tot.avg_make_seconds],
+      ["Точек на перерыве", data.points_on_break],
+      [],
+      ["Заказы по дням"],
+      ["Дата", "Заказы", "Выдано", "Отменено", "Утилизировано", "Выручка, ₽"],
+      ...data.daily.map((d) => [
+        d.date, d.orders, d.given_out, d.cancelled, d.utilized,
+        Math.round(d.revenue_minor / 100),
+      ]),
+      [],
+      ["Точки"],
+      ["Точка", "Адрес", "Заказы", "Выдано", "Отменено", "Утилизировано",
+        "Выручка, ₽", "Средний чек, ₽", "Дедлайн, %", "В работе", "Просрочено", "На перерыве"],
+      ...data.points.map((p) => [
+        p.title, p.address, p.orders, p.given_out, p.cancelled, p.utilized,
+        Math.round(p.revenue_minor / 100), Math.round(p.aov_minor / 100),
+        p.on_time_pct, p.active_orders, p.overdue_now, p.on_break ? "да" : "нет",
+      ]),
+      [],
+      ["Топ позиций"],
+      ["Позиция", "Штук", "Выручка, ₽"],
+      ...data.top_items.map((i) => [i.title, i.qty, Math.round(i.revenue_minor / 100)]),
+      [],
+      ["Причины отмен"],
+      ["Причина", "Отмен"],
+      ...data.cancel_reasons.map((r) => [r.reason, r.count]),
+    ];
+    ownerDownloadCsv(`coffeely-report-${data.window.to}.csv`, rows);
+  }
+
+  function exportDaily() {
+    if (!data) return;
+    ownerDownloadCsv(`coffeely-orders-by-day-${data.window.to}.csv`, [
+      ["Дата", "Заказы", "Выдано", "Отменено", "Утилизировано", "Выручка, ₽"],
+      ...data.daily.map((d) => [
+        d.date, d.orders, d.given_out, d.cancelled, d.utilized,
+        Math.round(d.revenue_minor / 100),
+      ]),
+    ]);
+  }
+
+  function exportPoints() {
+    if (!data) return;
+    ownerDownloadCsv(`coffeely-points-${data.window.to}.csv`, [
+      ["Точка", "Адрес", "Заказы", "Выдано", "Отменено", "Утилизировано",
+        "Выручка, ₽", "Средний чек, ₽", "Дедлайн, %", "В работе", "Просрочено", "На перерыве"],
+      ...data.points.map((p) => [
+        p.title, p.address, p.orders, p.given_out, p.cancelled, p.utilized,
+        Math.round(p.revenue_minor / 100), Math.round(p.aov_minor / 100),
+        p.on_time_pct, p.active_orders, p.overdue_now, p.on_break ? "да" : "нет",
+      ]),
+    ]);
+  }
 
   return (
     <OwnerShell
@@ -2989,6 +3122,27 @@ function OwnerAnalytics() {
               </button>
             ))}
           </div>
+        </div>
+        <div className="owner__export">
+          <button type="button" className="button" onClick={exportAll} disabled={!data}>
+            Скачать отчёт CSV
+          </button>
+          <button
+            type="button"
+            className="button button--ghost"
+            onClick={exportDaily}
+            disabled={!data}
+          >
+            Заказы по дням
+          </button>
+          <button
+            type="button"
+            className="button button--ghost"
+            onClick={exportPoints}
+            disabled={!data}
+          >
+            Точки
+          </button>
         </div>
         {error && <p className="owner__error">{error}</p>}
         {!data && <p className="owner__hint">Загружаем аналитику…</p>}
@@ -3048,23 +3202,18 @@ function OwnerAnalytics() {
               <h2 className="admin__panel-title">Заказы по дням</h2>
               <span className="admin__panel-hint">высота — число заказов</span>
             </div>
-            <div className="admin__bars">
-              {data.daily.map((d) => (
-                <div
-                  className="admin__bar-wrap"
-                  key={d.date}
-                  title={`${d.date}: ${d.orders} заказов, ${oaMoney(d.revenue_minor)}`}
-                >
-                  <div
-                    className={`admin__bar${d.orders === 0 ? " admin__bar--zero" : ""}`}
-                    style={{ height: `${Math.round((d.orders / maxDaily) * 100)}%` }}
-                  />
-                  {data.daily.length <= 14 && (
-                    <span className="admin__bar-label">{d.date.slice(5)}</span>
-                  )}
-                </div>
-              ))}
-            </div>
+            <OwnerBars
+              items={data.daily.map((d, i) => ({
+                id: d.date,
+                value: d.orders,
+                label:
+                  data.daily.length <= 14 ||
+                  i % Math.max(1, Math.ceil(data.daily.length / 8)) === 0
+                    ? d.date.slice(5)
+                    : undefined,
+                title: `${d.date}: ${d.orders} заказов, ${oaMoney(d.revenue_minor)}`,
+              }))}
+            />
           </section>
 
           <section className="admin__panel">
@@ -3196,24 +3345,14 @@ function OwnerAnalytics() {
               <h2 className="admin__panel-title">Нагрузка по часам</h2>
               <span className="admin__panel-hint">локальное время точек</span>
             </div>
-            <div className="admin__bars">
-              {data.hours.map((h) => {
-                const maxHour = Math.max(1, ...data.hours.map((x) => x.orders));
-                return (
-                  <div
-                    className="admin__bar-wrap"
-                    key={h.key}
-                    title={`${h.key}:00 — ${h.orders} заказов`}
-                  >
-                    <div
-                      className={`admin__bar${h.orders === 0 ? " admin__bar--zero" : ""}`}
-                      style={{ height: `${Math.round((h.orders / maxHour) * 100)}%` }}
-                    />
-                    {h.key % 3 === 0 && <span className="admin__bar-label">{h.key}</span>}
-                  </div>
-                );
-              })}
-            </div>
+            <OwnerBars
+              items={data.hours.map((h) => ({
+                id: String(h.key),
+                value: h.orders,
+                label: h.key % 3 === 0 ? String(h.key) : undefined,
+                title: `${h.key}:00 — ${h.orders} заказов`,
+              }))}
+            />
           </section>
         </>
       )}

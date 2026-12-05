@@ -652,6 +652,13 @@ p {
   margin: 14px 0;
 }
 
+.owner__export {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+
 .owner__link {
   color: var(--accent);
   text-decoration: underline;

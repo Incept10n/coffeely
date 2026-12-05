@@ -149,6 +149,15 @@ func TestLegalAcceptanceAndAdminAnalyticsE2E(t *testing.T) {
 	if pts := resp["points"].([]any); len(pts) != 1 {
 		t.Fatalf("owner analytics: ожидали 1 точку, получили %d", len(pts))
 	}
+	// График «заказы по дням» питается из daily: сумма по дням должна совпадать
+	// с числом созданных заказов, иначе столбцы будут пустыми.
+	var dailyOrders float64
+	for _, raw := range resp["daily"].([]any) {
+		dailyOrders += raw.(map[string]any)["orders"].(float64)
+	}
+	if dailyOrders < 2 {
+		t.Fatalf("owner analytics: daily не содержит заказов: %v", resp["daily"])
+	}
 
 	// Внутренняя админка: причины отмен и согласия.
 	status, resp = doSecretJSON(t, e, "GET", "/internal/admin/analytics?days=30")
