@@ -52,6 +52,10 @@ type PointRef struct {
 	Address    string `json:"address,omitempty"`
 	ShiftStart string `json:"shift_start,omitempty"`
 	ShiftEnd   string `json:"shift_end,omitempty"`
+	// Живой перерыв на точке (включает бариста из приложения).
+	OnBreak          bool   `json:"on_break"`
+	BreakEndsAt      string `json:"break_ends_at,omitempty"`
+	BreakSecondsLeft int64  `json:"break_seconds_left"`
 }
 
 // Store — SQL графика смен.

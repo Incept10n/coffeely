@@ -1550,6 +1550,10 @@ p {
   background: #b3261e;
 }
 
+.admin__funnel-fill--utilized {
+  background: #6f4e37;
+}
+
 .admin__funnel-fill--ready {
   background: #1565c0;
 }

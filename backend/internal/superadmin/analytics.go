@@ -41,6 +41,9 @@ type Analytics struct {
 	TopItems    []TopItem  `json:"top_items"`
 	Baristas    []Barista  `json:"baristas"`
 	Activation  Activation `json:"activation"`
+
+	CancelReasons []CancelReason `json:"cancel_reasons"`
+	Cancellations []Cancellation `json:"cancellations"`
 }
 
 // Window — границы окна (московские даты: бизнес живёт в РФ).
@@ -78,6 +81,7 @@ type Totals struct {
 
 	GivenOutWindow  int64   `json:"given_out_window"`
 	CancelledWindow int64   `json:"cancelled_window"`
+	UtilizedWindow  int64   `json:"utilized_window"`
 	CancelRatePct   float64 `json:"cancel_rate_pct"`
 
 	OnTimeWindow       int64   `json:"on_time_window"`
@@ -101,10 +105,31 @@ type Daily struct {
 	Orders       int64  `json:"orders"`
 	GivenOut     int64  `json:"given_out"`
 	Cancelled    int64  `json:"cancelled"`
+	Utilized     int64  `json:"utilized"`
 	InFlight     int64  `json:"in_flight"`
 	RevenueMinor int64  `json:"revenue_minor"`
 	NewClients   int64  `json:"new_clients"`
 	NewOwners    int64  `json:"new_owners"`
+}
+
+// CancelReason — агрегат причин отмен за окно.
+type CancelReason struct {
+	Reason     string `json:"reason"`
+	Count      int64  `json:"count"`
+	TotalMinor int64  `json:"total_minor"`
+}
+
+// Cancellation — конкретная отмена: точка, причина и кто нажал. Нужна, чтобы
+// разбирать спорные случаи («гость говорит, что не отменял»).
+type Cancellation struct {
+	ID         string `json:"id"`
+	Number     int64  `json:"number"`
+	PointTitle string `json:"point_title"`
+	Reason     string `json:"reason"`
+	TotalMinor int64  `json:"total_minor"`
+	CreatedAt  string `json:"created_at"`
+	Actor      string `json:"actor"`
+	ActorRole  string `json:"actor_role"`
 }
 
 // Funnel — распределение заказов окна по статусам.
@@ -253,7 +278,82 @@ func (s *Store) Analytics(ctx context.Context, days int, now time.Time) (Analyti
 	if a.Activation, err = s.activation(ctx); err != nil {
 		return Analytics{}, err
 	}
+	if a.CancelReasons, err = s.cancelReasons(ctx, from); err != nil {
+		return Analytics{}, err
+	}
+	if a.Cancellations, err = s.cancellations(ctx, from); err != nil {
+		return Analytics{}, err
+	}
 	return a, nil
+}
+
+// cancelReasons — почему отменяли заказы за окно. Причина у отмены баристы
+// обязательна; отмена гостя пишется как «Отменён гостем».
+func (s *Store) cancelReasons(ctx context.Context, from time.Time) ([]CancelReason, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT COALESCE(NULLIF(trim(o.cancel_reason), ''), 'без причины') AS reason,
+		       count(*), COALESCE(sum(o.total_minor), 0)
+		FROM orders o
+		WHERE o.status = 'cancelled' AND o.created_at >= $1
+		GROUP BY 1
+		ORDER BY 2 DESC, 1
+		LIMIT 30`, from)
+	if err != nil {
+		return nil, fmt.Errorf("superadmin: cancel reasons: %w", err)
+	}
+	defer rows.Close()
+
+	out := []CancelReason{}
+	for rows.Next() {
+		var r CancelReason
+		if err := rows.Scan(&r.Reason, &r.Count, &r.TotalMinor); err != nil {
+			return nil, fmt.Errorf("superadmin: cancel reason scan: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// cancellations — последние отмены с автором. Автор берётся из последнего
+// события cancelled: бариста/владелец/гость — разные стороны спора.
+func (s *Store) cancellations(ctx context.Context, from time.Time) ([]Cancellation, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH last AS (
+			SELECT DISTINCT ON (ev.order_id) ev.order_id, ev.actor_id
+			FROM order_events ev
+			JOIN orders o ON o.id = ev.order_id
+			WHERE ev.event = 'cancelled' AND o.created_at >= $1
+			ORDER BY ev.order_id, ev.at DESC
+		)
+		SELECT o.id, o.order_number, p.title,
+		       COALESCE(NULLIF(trim(o.cancel_reason), ''), 'без причины'),
+		       o.total_minor, o.created_at,
+		       COALESCE(u.email::text, ''), COALESCE(u.role::text, '')
+		FROM orders o
+		JOIN points p ON p.id = o.point_id
+		LEFT JOIN last l ON l.order_id = o.id
+		LEFT JOIN users u ON u.id = l.actor_id
+		WHERE o.status = 'cancelled' AND o.created_at >= $1
+		ORDER BY o.created_at DESC
+		LIMIT 100`, from)
+	if err != nil {
+		return nil, fmt.Errorf("superadmin: cancellations: %w", err)
+	}
+	defer rows.Close()
+
+	msk := time.FixedZone("MSK", 3*60*60)
+	out := []Cancellation{}
+	for rows.Next() {
+		var c Cancellation
+		var at time.Time
+		if err := rows.Scan(&c.ID, &c.Number, &c.PointTitle, &c.Reason,
+			&c.TotalMinor, &at, &c.Actor, &c.ActorRole); err != nil {
+			return nil, fmt.Errorf("superadmin: cancellation scan: %w", err)
+		}
+		c.CreatedAt = at.In(msk).Format("2006-01-02 15:04")
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) totals(ctx context.Context, from, prevFrom time.Time, a *Analytics) error {
@@ -286,7 +386,8 @@ func (s *Store) totals(ctx context.Context, from, prevFrom time.Time, a *Analyti
 		 (SELECT coalesce(round(avg(total_minor)), 0)::bigint FROM orders
 		     WHERE status = 'given_out' AND created_at >= $1),
 		 (SELECT count(*) FROM orders WHERE status = 'given_out' AND created_at >= $1),
-		 (SELECT count(*) FROM orders WHERE status = 'cancelled' AND created_at >= $1)`,
+		 (SELECT count(*) FROM orders WHERE status = 'cancelled' AND created_at >= $1),
+		 (SELECT count(*) FROM orders WHERE status = 'utilized' AND created_at >= $1)`,
 		from, prevFrom,
 	).Scan(
 		&t.Owners, &t.OwnersNew, &t.Clients, &t.ClientsNew, &t.Baristas,
@@ -295,7 +396,7 @@ func (s *Store) totals(ctx context.Context, from, prevFrom time.Time, a *Analyti
 		&t.ActiveOrders, &t.OverdueNow,
 		&t.RevenueMinor, &t.RevenueWindowMinor, &t.RevenuePrevMinor,
 		&t.BookedWindowMinor, &t.AOVMinor,
-		&t.GivenOutWindow, &t.CancelledWindow,
+		&t.GivenOutWindow, &t.CancelledWindow, &t.UtilizedWindow,
 	)
 	if err != nil {
 		return fmt.Errorf("superadmin: totals: %w", err)
@@ -401,6 +502,7 @@ func (s *Store) daily(ctx context.Context, from time.Time, days int, loc *time.L
 		       count(*),
 		       count(*) FILTER (WHERE o.status = 'given_out'),
 		       count(*) FILTER (WHERE o.status = 'cancelled'),
+		       count(*) FILTER (WHERE o.status = 'utilized'),
 		       count(*) FILTER (WHERE o.status IN ('paid', 'in_production', 'ready')),
 		       coalesce(sum(o.total_minor) FILTER (WHERE o.status = 'given_out'), 0)
 		FROM orders o
@@ -414,8 +516,8 @@ func (s *Store) daily(ctx context.Context, from time.Time, days int, loc *time.L
 	defer rows.Close()
 	for rows.Next() {
 		var d Daily
-		if err := rows.Scan(&d.Date, &d.Orders, &d.GivenOut, &d.Cancelled, &d.InFlight,
-			&d.RevenueMinor); err != nil {
+		if err := rows.Scan(&d.Date, &d.Orders, &d.GivenOut, &d.Cancelled, &d.Utilized,
+			&d.InFlight, &d.RevenueMinor); err != nil {
 			return nil, fmt.Errorf("superadmin: daily scan: %w", err)
 		}
 		byDate[d.Date] = d
@@ -490,7 +592,7 @@ func (s *Store) funnel(ctx context.Context, from time.Time) ([]Funnel, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	order := []string{"paid", "in_production", "ready", "given_out", "cancelled"}
+	order := []string{"paid", "in_production", "ready", "given_out", "cancelled", "utilized"}
 	out := make([]Funnel, 0, len(order))
 	for _, st := range order {
 		f, ok := byStatus[st]

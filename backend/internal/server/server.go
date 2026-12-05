@@ -11,6 +11,7 @@ import (
 	"github.com/Incept10n/coffeely/backend/internal/admin"
 	"github.com/Incept10n/coffeely/backend/internal/appversion"
 	"github.com/Incept10n/coffeely/backend/internal/auth"
+	"github.com/Incept10n/coffeely/backend/internal/breaks"
 	"github.com/Incept10n/coffeely/backend/internal/config"
 	"github.com/Incept10n/coffeely/backend/internal/email"
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
@@ -84,6 +85,7 @@ func NewWithMailer(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender
 	shiftsStore := shifts.NewStore(pool)
 	adminHandlers := admin.NewHandlers(admin.NewStore(pool), securebox.New(cfg.JWTSecret), shiftsStore)
 	ownerOnly := adminHandlers.RequireOwner(authenticate)
+	mux.Handle("GET /admin/analytics", ownerOnly(http.HandlerFunc(adminHandlers.Analytics)))
 	mux.Handle("POST /admin/points", ownerOnly(http.HandlerFunc(adminHandlers.CreatePoint)))
 	mux.Handle("GET /admin/points", ownerOnly(http.HandlerFunc(adminHandlers.ListPoints)))
 	mux.Handle("PATCH /admin/points/{id}", ownerOnly(http.HandlerFunc(adminHandlers.UpdatePoint)))
@@ -112,6 +114,8 @@ func NewWithMailer(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender
 		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.Analytics)))
 	// Модерация адресов: владелец создаёт точку → pending, мы проверяем пин
 	// и адрес на карте и только потом пускаем точку в приложение.
+	mux.Handle("GET /internal/admin/legal-acceptances",
+		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.LegalAcceptances)))
 	mux.Handle("GET /internal/admin/points/pending",
 		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.PendingPoints)))
 	mux.Handle("POST /internal/admin/points/{id}/verify",
@@ -128,14 +132,17 @@ func NewWithMailer(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender
 
 	// Заказы, KDS-очередь, realtime (M3) + клиентский флоу (M4)
 	pointsStore := points.NewStore(pool)
+	breaksStore := breaks.NewStore(pool)
 	ordersHub := orders.NewHub()
-	ordersHandlers := orders.NewHandlers(orders.NewStore(pool, pointsStore.PlanSlot), ordersHub, shiftsStore)
+	ordersHandlers := orders.NewHandlers(orders.NewStore(pool, pointsStore.PlanSlot), ordersHub, shiftsStore, breaksStore)
 	mux.Handle("POST /orders", authenticate(http.HandlerFunc(ordersHandlers.Create)))
 	mux.Handle("GET /orders", authenticate(http.HandlerFunc(ordersHandlers.List)))
 	mux.Handle("GET /orders/{id}", authenticate(http.HandlerFunc(ordersHandlers.ByID)))
 	mux.Handle("POST /orders/{id}/cancel", authenticate(http.HandlerFunc(ordersHandlers.CancelByClient)))
 	mux.Handle("GET /barista/queue", authenticate(http.HandlerFunc(ordersHandlers.Queue)))
 	mux.Handle("GET /barista/points", authenticate(http.HandlerFunc(ordersHandlers.Points)))
+	mux.Handle("POST /barista/points/{id}/break", authenticate(http.HandlerFunc(ordersHandlers.StartBreak)))
+	mux.Handle("DELETE /barista/points/{id}/break", authenticate(http.HandlerFunc(ordersHandlers.EndBreak)))
 	mux.Handle("GET /barista/shifts", authenticate(http.HandlerFunc(ordersHandlers.Shifts)))
 	mux.Handle("POST /barista/orders/{id}/status", authenticate(http.HandlerFunc(ordersHandlers.SetStatus)))
 	mux.Handle("GET /barista/metrics", authenticate(http.HandlerFunc(ordersHandlers.Metrics)))

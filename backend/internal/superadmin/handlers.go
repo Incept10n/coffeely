@@ -106,6 +106,27 @@ func (h *Handlers) Analytics(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, a)
 }
 
+// GET /internal/admin/legal-acceptances?days=90 — кто и какую редакцию
+// юридических документов принял: доказательство согласия для споров.
+func (h *Handlers) LegalAcceptances(w http.ResponseWriter, r *http.Request) {
+	days := 90
+	if q := strings.TrimSpace(r.URL.Query().Get("days")); q != "" {
+		n, err := strconv.Atoi(q)
+		if err != nil || n < 1 || n > 3650 {
+			httpx.WriteError(w, httpx.ErrBadRequest)
+			return
+		}
+		days = n
+	}
+	data, err := h.store.LegalAcceptances(r.Context(), days, time.Now())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, data)
+}
+
 // GET /internal/admin/points/pending — очередь заявок на точки.
 func (h *Handlers) PendingPoints(w http.ResponseWriter, r *http.Request) {
 	points, err := h.store.PendingPoints(r.Context())

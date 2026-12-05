@@ -458,7 +458,7 @@ func (s *Store) CancelEnabled(ctx context.Context, pointID string) (bool, error)
 // производство. Это не «кнопка на всякий случай», а право гостя передумать:
 // после начала приготовления продукты уже потрачены, поэтому отмена — через
 // кофейню. Причина фиксируется в журнале и видна баристе.
-func (s *Store) CancelByClient(ctx context.Context, orderID, clientID string, now time.Time) (Order, error) {
+func (s *Store) CancelByClient(ctx context.Context, orderID, clientID, reason string, now time.Time) (Order, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Order{}, fmt.Errorf("orders: cancel tx: %w", err)
@@ -482,10 +482,19 @@ func (s *Store) CancelByClient(ctx context.Context, orderID, clientID string, no
 		return Order{}, ErrCancelTooLate
 	}
 
+	reason = strings.TrimSpace(reason)
+	if len([]rune(reason)) > 500 {
+		return Order{}, ErrCancelReasonTooLong
+	}
+	// Гость причину не обязан указывать; без неё остаётся понятная пометка,
+	// по которой в админке видно, что отменил именно гость.
+	if reason == "" {
+		reason = "Отменён гостем"
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE orders
 		SET status = $2::order_status, cancel_reason = $3
-		WHERE id = $1`, orderID, StatusCancelled, "Отменён гостем",
+		WHERE id = $1`, orderID, StatusCancelled, reason,
 	); err != nil {
 		return Order{}, fmt.Errorf("orders: cancel update: %w", err)
 	}

@@ -530,6 +530,9 @@ private fun PointCard(point: PointDto, distance: Double?, onOpen: () -> Unit) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     when {
+                        !point.load.is_open && point.load.on_break && point.load.break_seconds_left > 0 ->
+                            "перерыв · осталось ${waitMinutes(point.load.break_seconds_left.toInt())} мин" +
+                                " · откроется в ${point.load.opens_at}"
                         !point.load.is_open && point.load.on_break && point.load.opens_at.isNotBlank() ->
                             "перерыв · откроется в ${point.load.opens_at}"
                         !point.load.is_open && point.load.opens_at.isNotBlank() ->
@@ -717,6 +720,10 @@ private fun PointScreen(
                     ) + ownPrepSeconds
                     Text(
                         when {
+                            !point.load.is_open && point.load.on_break && point.load.break_seconds_left > 0 ->
+                                "Сейчас перерыв — осталось " +
+                                    "${waitMinutes(point.load.break_seconds_left.toInt())} мин" +
+                                    " (до ${point.load.opens_at})"
                             !point.load.is_open && point.load.on_break && point.load.opens_at.isNotBlank() ->
                                 "Сейчас перерыв до ${point.load.opens_at}"
                             !point.load.is_open && point.load.opens_at.isNotBlank() ->
@@ -1036,6 +1043,7 @@ private fun OrderStatusScreen(
     var confirmCancel by remember { mutableStateOf(false) }
     var cancelBusy by remember { mutableStateOf(false) }
     var cancelError by remember { mutableStateOf<String?>(null) }
+    var cancelReason by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(order.id) {
@@ -1148,7 +1156,7 @@ private fun OrderStatusScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 TextButton(
-                    onClick = { confirmCancel = true },
+                    onClick = { cancelReason = ""; confirmCancel = true },
                     enabled = !cancelBusy,
                 ) {
                     Text(
@@ -1203,10 +1211,21 @@ private fun OrderStatusScreen(
             onDismissRequest = { if (!cancelBusy) confirmCancel = false },
             title = { Text("Отменить заказ №${current.number}?") },
             text = {
-                Text(
-                    "Пока бариста не начал готовить, отмена бесплатна. " +
-                        "После начала приготовления отменить заказ можно только через кофейню.",
-                )
+                Column {
+                    Text(
+                        "Пока бариста не начал готовить, отмена бесплатна. " +
+                            "После начала приготовления отменить заказ можно только через кофейню.",
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = cancelReason,
+                        onValueChange = { if (it.length <= 200) cancelReason = it },
+                        label = { Text("Причина (необязательно)") },
+                        placeholder = { Text("например: передумал, не успеваю") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
@@ -1214,7 +1233,7 @@ private fun OrderStatusScreen(
                         scope.launch {
                             cancelBusy = true
                             cancelError = null
-                            api.cancelOrder(current.id).fold(
+                            api.cancelOrder(current.id, cancelReason.trim()).fold(
                                 { current = it },
                                 { e ->
                                     cancelError = if (e is com.coffeely.mobile.api.ApiException &&

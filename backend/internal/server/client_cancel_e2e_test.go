@@ -25,15 +25,16 @@ func TestClientCancelOrderE2E(t *testing.T) {
 		t.Fatalf("чужой клиент отменяет заказ: ждём 403, получили %d", status)
 	}
 
-	// Свой заказ в статусе paid отменяется, причина видна гостю и баристе.
-	status, resp := e.doJSON(t, "POST", "/orders/"+orderID+"/cancel", clientAccess, nil)
+	// Свой заказ в статусе paid отменяется, причина гостя видна гостю и баристе.
+	status, resp := e.doJSON(t, "POST", "/orders/"+orderID+"/cancel", clientAccess,
+		map[string]string{"reason": "передумал"})
 	if status != http.StatusOK {
 		t.Fatalf("отмена гостем: статус %d: %v", status, resp)
 	}
 	if resp["status"] != "cancelled" {
 		t.Fatalf("статус после отмены: %v", resp["status"])
 	}
-	if resp["cancel_reason"] != "Отменён гостем" {
+	if resp["cancel_reason"] != "передумал" {
 		t.Fatalf("причина отмены: %v", resp["cancel_reason"])
 	}
 

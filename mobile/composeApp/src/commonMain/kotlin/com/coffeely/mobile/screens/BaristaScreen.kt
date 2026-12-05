@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.coffeely.mobile.api.ApiClient
 import com.coffeely.mobile.api.BaristaPointDto
 import com.coffeely.mobile.api.BaristaShiftDto
+import com.coffeely.mobile.api.BreakStateDto
 import com.coffeely.mobile.api.QueueEntryDto
 import com.coffeely.mobile.api.hhmm
 import com.coffeely.mobile.api.statusKdsRu
@@ -91,6 +92,8 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
     var cancelCandidate by remember { mutableStateOf<QueueEntryDto?>(null) }
     var cancelEnabled by remember { mutableStateOf(false) }
     var showSchedule by remember { mutableStateOf(false) }
+    var breakState by remember { mutableStateOf(BreakStateDto()) }
+    var showBreakDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     // Точки на сегодня приходят из графика. Если бариста работает на двух
@@ -116,12 +119,14 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
         if (pid == null) {
             entries = emptyList()
             cancelEnabled = false
+            breakState = BreakStateDto()
             return
         }
         api.queue(pid).fold(
             {
                 entries = it.orders
                 cancelEnabled = it.cancel_enabled
+                breakState = it.breakState
                 error = null
             },
             { error = it.message },
@@ -231,6 +236,27 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
                 )
             }
 
+            // Перерыв — не статус заказа, а состояние точки. Пока он активен,
+            // гости видят точку закрытой и сколько минут осталось.
+            if (pointId != null) {
+                item {
+                    KdsBreakBar(
+                        state = breakState,
+                        onStart = { showBreakDialog = true },
+                        onEnd = {
+                            pointId?.let { pid ->
+                                scope.launch {
+                                    api.endBreak(pid).fold(
+                                        { breakState = it; refresh() },
+                                        { error = it.message },
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+
             item {
                 KdsSectionHeader("НОВЫЕ · НЕТ ОТВЕТА", fresh.size, KdsNew, glow = fresh.isNotEmpty(), pulse = pulse)
             }
@@ -258,7 +284,21 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
             item {
                 KdsSectionHeader("АРХИВ ЗА ДЕНЬ", archive.size, accent = null)
             }
-            if (archive.isEmpty()) item { MutedNote("— закрытых заказов пока нет") }
+            if (archive.isEmpty()) {
+                item { MutedNote("— закрытых заказов пока нет") }
+            } else {
+                // Итог архива сразу отвечает на вопрос «что было с заказами»:
+                // выдан / отменён / утилизирован, а не просто «20 закрытых».
+                val given = archive.count { it.status == "given_out" }
+                val cancelled = archive.count { it.status == "cancelled" }
+                val utilized = archive.count { it.status == "utilized" }
+                item {
+                    MutedNote(
+                        "выдано $given · отменено $cancelled · утилизировано $utilized" +
+                            " · у каждого заказа статус в карточке",
+                    )
+                }
+            }
             items(archive, key = { it.id }) { entry ->
                 KdsCard(entry, 1f, Modifier.animateItem(), ::act, cancelEnabled) { cancelCandidate = it }
             }
@@ -275,6 +315,23 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
             onConfirm = { reason ->
                 cancelCandidate = null
                 act(candidate, "cancelled", reason)
+            },
+        )
+    }
+
+    if (showBreakDialog) {
+        BreakDurationDialog(
+            onDismiss = { showBreakDialog = false },
+            onPick = { minutes ->
+                showBreakDialog = false
+                pointId?.let { pid ->
+                    scope.launch {
+                        api.startBreak(pid, minutes).fold(
+                            { breakState = it; refresh() },
+                            { error = it.message },
+                        )
+                    }
+                }
             },
         )
     }
@@ -398,6 +455,111 @@ private fun CancelOrderDialog(
             TextButton(onClick = onDismiss) { Text("Оставить") }
         },
     )
+}
+
+// KdsBreakBar — перерыв бариста. Пока он активен, точка закрыта для гостей:
+// в приложении гость видит «до окончания перерыва осталось N минут».
+@Composable
+private fun KdsBreakBar(
+    state: BreakStateDto,
+    onStart: () -> Unit,
+    onEnd: () -> Unit,
+) {
+    val active = state.active
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = KdsShape,
+        color = if (active) {
+            KdsCooking.copy(alpha = 0.16f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (active) "Точка на перерыве" else "Точка открыта",
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    if (active) {
+                        "осталось ${breakMinutesLeft(state.seconds_left)} · до ${hhmm(state.ends_at)}"
+                    } else {
+                        "Гости могут оформлять заказы"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (active) {
+                TextButton(onClick = onEnd) { Text("Выйти") }
+            } else {
+                Button(onClick = onStart) { Text("Перерыв") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BreakDurationDialog(
+    onDismiss: () -> Unit,
+    onPick: (Int) -> Unit,
+) {
+    var minutes by remember { mutableStateOf("15") }
+    val value = minutes.toIntOrNull()
+    val valid = value != null && value in 1..240
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Уйти на перерыв") },
+        text = {
+            Column {
+                Text(
+                    "Точка закроется для гостей. В приложении будет «перерыв, " +
+                        "осталось N минут» с обратным отсчётом.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = minutes,
+                    onValueChange = { raw ->
+                        if (raw.length <= 3 && raw.all { it.isDigit() }) minutes = raw
+                    },
+                    label = { Text("На сколько минут") },
+                    singleLine = true,
+                    isError = !valid,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(5, 10, 15, 20, 30).forEach { m ->
+                        TextButton(onClick = { minutes = m.toString() }) { Text("$m") }
+                    }
+                }
+                Text(
+                    "Можно выйти с перерыва раньше — кнопкой «Выйти».",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { value?.let(onPick) }, enabled = valid) {
+                Text("Уйти на перерыв")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        },
+    )
+}
+
+private fun breakMinutesLeft(seconds: Long): String {
+    val minutes = ((seconds.coerceAtLeast(0) + 59) / 60).toInt().coerceAtLeast(1)
+    return "$minutes мин"
 }
 
 // rememberNewPulse — дышащая альфа: рамка и метка «новый» светятся-мигают,
@@ -570,8 +732,16 @@ private fun KdsCard(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                if (entry.urgency.isNotEmpty()) {
-                    Text(
+                when {
+                    // В архиве главное — чем закончился заказ. Раньше статус был
+                    // спрятан в конце серой строки; теперь это цветная метка.
+                    closed -> Text(
+                        statusKdsRu(entry.status),
+                        color = outcomeColor(entry.status),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    entry.urgency.isNotEmpty() -> Text(
                         urgencyRu(entry.urgency),
                         color = urgencyColor(entry.urgency),
                         style = MaterialTheme.typography.labelMedium,
@@ -579,12 +749,20 @@ private fun KdsCard(
                     )
                 }
             }
-            Text(
-                "начать готовить к ${hhmm(entry.deadline_at)} · " +
-                    "готов к ${hhmm(entry.pickup_slot_start)} · ${statusKdsRu(entry.status)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = muted,
-            )
+            if (closed) {
+                Text(
+                    "окно выдачи ${hhmm(entry.pickup_slot_start)}–${hhmm(entry.pickup_slot_end)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = muted,
+                )
+            } else {
+                Text(
+                    "начать готовить к ${hhmm(entry.deadline_at)} · " +
+                        "готов к ${hhmm(entry.pickup_slot_start)} · ${statusKdsRu(entry.status)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = muted,
+                )
+            }
             if (entry.status == "ready") {
                 Text(
                     if (entry.pickup_seconds_left > 0) {
@@ -603,6 +781,13 @@ private fun KdsCard(
                     "причина: ${entry.cancel_reason}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (entry.status == "utilized") {
+                Text(
+                    "гость не забрал заказ за 10 минут",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (entry.status == "paid" && entry.accept_by_at.isNotBlank()) {
@@ -700,6 +885,15 @@ private fun MutedNote(text: String) {
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
     )
+}
+
+// Цвет итога закрытого заказа: выдан — зелёный, отменён — красный,
+// утилизирован — коричневый (не вина баристы, но и не выдача).
+private fun outcomeColor(status: String): Color = when (status) {
+    "given_out" -> KdsReady
+    "cancelled" -> KdsNew
+    "utilized" -> Color(0xFF6F4E37)
+    else -> Color.Unspecified
 }
 
 private fun urgencyColor(urgency: String): Color = when (urgency) {

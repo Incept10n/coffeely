@@ -5,6 +5,7 @@ import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -126,8 +127,14 @@ class ApiClient(baseUrl: String = platformApiBaseUrl()) {
     suspend fun myOrders(): Result<OrdersResponse> = runCatching { getJson("/orders") }
 
     // Гость отменяет заказ, пока бариста не перевёл его в производство.
-    suspend fun cancelOrder(id: String): Result<OrderDto> = runCatching {
-        val resp = send { client.post("$base/orders/$id/cancel") { addAuth() } }
+    // Причина необязательна, но сохраняется в истории отмен для админки.
+    suspend fun cancelOrder(id: String, reason: String = ""): Result<OrderDto> = runCatching {
+        val resp = send {
+            client.post("$base/orders/$id/cancel") {
+                jsonBody(CancelOrderRequest(reason))
+                addAuth()
+            }
+        }
         resp.bodyOrThrow<OrderDto>()
     }
 
@@ -191,6 +198,16 @@ class ApiClient(baseUrl: String = platformApiBaseUrl()) {
 
     suspend fun setStatus(orderId: String, status: String, reason: String = ""): Result<OrderDto> = runCatching {
         postJson("/barista/orders/$orderId/status", StatusRequest(status, reason))
+    }
+
+    // Перерыв бариста: точка закрывается для гостей на N минут.
+    suspend fun startBreak(pointId: String, minutes: Int): Result<BreakStateDto> = runCatching {
+        postJson("/barista/points/$pointId/break", BreakRequest(minutes))
+    }
+
+    suspend fun endBreak(pointId: String): Result<BreakStateDto> = runCatching {
+        val resp = send { client.delete("$base/barista/points/$pointId/break") { addAuth() } }
+        resp.bodyOrThrow()
     }
 
     // --- транспорт ---

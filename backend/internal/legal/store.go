@@ -66,13 +66,18 @@ func (s *Store) AcceptedAt(ctx context.Context, userID, kind, version, hash stri
 	return at, true, nil
 }
 
-// Accept фиксирует акцепт редакции. Повторный акцепт не ошибка.
-func (s *Store) Accept(ctx context.Context, userID, kind, version, hash string) error {
+// Accept фиксирует акцепт редакции. Повторный акцепт не ошибка. IP и
+// User-Agent сохраняем как доказательство: при смене текста или споре нужно
+// показать не только «кто», но и «откуда и с какого клиента» пришло согласие.
+// Первую запись не перезаписываем: она и есть юридически значимый момент.
+func (s *Store) Accept(ctx context.Context, userID, kind, version, hash, ip, userAgent string) error {
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO legal_acceptances (user_id, document_kind, document_version, document_hash)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (user_id, document_kind, document_version, document_hash) DO NOTHING`,
-		userID, kind, version, hash,
+		INSERT INTO legal_acceptances
+		    (user_id, document_kind, document_version, document_hash, ip, user_agent)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (user_id, document_kind, document_version, document_hash)
+		DO NOTHING`,
+		userID, kind, version, hash, ip, userAgent,
 	)
 	if err != nil {
 		return fmt.Errorf("legal: accept: %w", err)

@@ -105,7 +105,8 @@ func (h *Handlers) Accept(w http.ResponseWriter, r *http.Request) {
 				"документ обновился — откройте актуальную редакцию и примите её"))
 			return
 		}
-		if err := h.store.Accept(r.Context(), session.UserID, doc.Kind, doc.Version, doc.Revision); err != nil {
+		if err := h.store.Accept(r.Context(), session.UserID, doc.Kind, doc.Version,
+			doc.Revision, httpx.ClientIP(r), r.UserAgent()); err != nil {
 			httpx.WriteError(w, err)
 			return
 		}

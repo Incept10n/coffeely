@@ -12,6 +12,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/Incept10n/coffeely/backend/internal/auth"
+	"github.com/Incept10n/coffeely/backend/internal/breaks"
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
 	"github.com/Incept10n/coffeely/backend/internal/shifts"
 )
@@ -69,10 +70,11 @@ type Handlers struct {
 	store  *Store
 	hub    *Hub
 	shifts *shifts.Store
+	breaks *breaks.Store
 }
 
-func NewHandlers(store *Store, hub *Hub, shiftStore *shifts.Store) *Handlers {
-	return &Handlers{store: store, hub: hub, shifts: shiftStore}
+func NewHandlers(store *Store, hub *Hub, shiftStore *shifts.Store, breakStore *breaks.Store) *Handlers {
+	return &Handlers{store: store, hub: hub, shifts: shiftStore, breaks: breakStore}
 }
 
 // --- клиент (v1; движок ёмкости и отмена — M4) ---
@@ -152,13 +154,18 @@ func (h *Handlers) ByID(w http.ResponseWriter, r *http.Request) {
 
 // POST /orders/{id}/cancel — гость отменяет заказ до перевода в производство
 // (статус paid). После «в работе» возвращаем 409: отмена только через кофейню.
+// Тело необязательно: {reason} сохраняется в истории отмен, если гость его дал.
 func (h *Handlers) CancelByClient(w http.ResponseWriter, r *http.Request) {
 	session, ok := auth.FromContext(r.Context())
 	if !ok || session.Role != "client" {
 		httpx.WriteError(w, httpx.ErrForbidden)
 		return
 	}
-	updated, err := h.store.CancelByClient(r.Context(), r.PathValue("id"), session.UserID, time.Now())
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	updated, err := h.store.CancelByClient(r.Context(), r.PathValue("id"), session.UserID, req.Reason, time.Now())
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -187,12 +194,93 @@ func (h *Handlers) Points(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.ErrForbidden)
 		return
 	}
-	list, err := h.shifts.AccessiblePoints(r.Context(), session.UserID, time.Now())
+	now := time.Now()
+	list, err := h.shifts.AccessiblePoints(r.Context(), session.UserID, now)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
+	// Живой перерыв — свойство точки, а не смены: показываем его рядом с
+	// точкой, чтобы бариста видел «на перерыве» ещё до открытия борды.
+	for i := range list {
+		endsAt, err := h.breaks.Active(r.Context(), list[i].ID, now)
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		state := breaks.StateAt(endsAt, now)
+		list[i].OnBreak = state.Active
+		list[i].BreakEndsAt = state.EndsAt
+		list[i].BreakSecondsLeft = state.SecondsLeft
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"points": list})
+}
+
+type breakRequest struct {
+	Minutes int `json:"minutes"`
+}
+
+// POST /barista/points/{id}/break — бариста уходит на перерыв на N минут.
+// Точка для гостей закрывается до конца перерыва; повторный вызов продлевает
+// или сокращает уже идущий перерыв.
+func (h *Handlers) StartBreak(w http.ResponseWriter, r *http.Request) {
+	session, ok := auth.FromContext(r.Context())
+	if !ok || session.Role != "barista" {
+		httpx.WriteError(w, httpx.ErrForbidden)
+		return
+	}
+	req, err := httpx.ReadJSON[breakRequest](r)
+	if err != nil {
+		httpx.WriteError(w, httpx.ErrBadRequest)
+		return
+	}
+	pointID := r.PathValue("id")
+	allowed, err := h.shifts.CanWorkAt(r.Context(), session.UserID, pointID, time.Now())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !allowed {
+		httpx.WriteError(w, ErrForbiddenPoint)
+		return
+	}
+	state, err := h.breaks.Start(r.Context(), pointID, session.UserID, req.Minutes, time.Now())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	h.hub.Publish(pointID, json.RawMessage(jsonRaw(map[string]any{
+		"type": "point_break", "break": state,
+	})))
+	httpx.WriteJSON(w, http.StatusOK, state)
+}
+
+// DELETE /barista/points/{id}/break — выйти с перерыва раньше времени.
+func (h *Handlers) EndBreak(w http.ResponseWriter, r *http.Request) {
+	session, ok := auth.FromContext(r.Context())
+	if !ok || session.Role != "barista" {
+		httpx.WriteError(w, httpx.ErrForbidden)
+		return
+	}
+	pointID := r.PathValue("id")
+	allowed, err := h.shifts.CanWorkAt(r.Context(), session.UserID, pointID, time.Now())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !allowed {
+		httpx.WriteError(w, ErrForbiddenPoint)
+		return
+	}
+	state, err := h.breaks.End(r.Context(), pointID, time.Now())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	h.hub.Publish(pointID, json.RawMessage(jsonRaw(map[string]any{
+		"type": "point_break", "break": state,
+	})))
+	httpx.WriteJSON(w, http.StatusOK, state)
 }
 
 // GET /barista/shifts?from=YYYY-MM-DD&to=YYYY-MM-DD — собственный график.
@@ -260,6 +348,11 @@ func (h *Handlers) Queue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
+	breakEnd, err := h.breaks.Active(r.Context(), pointID, now)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	entries := make([]QueueEntry, 0, len(orders)+len(history))
 	for _, o := range orders {
 		// У готового заказа дедлайн производства уже не актуален: важно окно
@@ -279,6 +372,7 @@ func (h *Handlers) Queue(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"point_id":       pointID,
 		"cancel_enabled": cancelEnabled,
+		"break":          breaks.StateAt(breakEnd, now),
 		"orders":         entries,
 	})
 }

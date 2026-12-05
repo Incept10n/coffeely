@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	breakpkg "github.com/Incept10n/coffeely/backend/internal/breaks"
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
 )
 
@@ -210,6 +211,11 @@ type Load struct {
 	OnBreak bool `json:"on_break"`
 	// OpensAt — "HH:MM", когда откроется (только если закрыто).
 	OpensAt string `json:"opens_at,omitempty"`
+	// BreakEndsAt и BreakSecondsLeft — точное окончание живого перерыва
+	// бариста (не статического перерыва из capacity_config). Гость видит
+	// «до окончания перерыва осталось N минут».
+	BreakEndsAt      string `json:"break_ends_at,omitempty"`
+	BreakSecondsLeft int64  `json:"break_seconds_left"`
 }
 
 // Point — точка выдачи для клиента.
@@ -282,9 +288,16 @@ func (s *Store) List(ctx context.Context, now time.Time) ([]Point, error) {
 		           WHERE bs.point_id = p.id
 		             AND bs.work_date = ($1::timestamptz AT TIME ZONE p.timezone)::date
 		             AND bs.starts_at > ($1::timestamptz AT TIME ZONE p.timezone)::time
-		       ), '') AS next_shift
+		       ), '') AS next_shift,
+		       ab.ends_at
 		FROM points p
 		LEFT JOIN users u ON u.id = p.owner_id
+		LEFT JOIN LATERAL (
+			SELECT b.ends_at FROM point_breaks b
+			WHERE b.point_id = p.id AND b.starts_at <= $1 AND b.ends_at > $1
+			ORDER BY b.starts_at DESC
+			LIMIT 1
+		) ab ON true
 		LEFT JOIN LATERAL (
 			SELECT COALESCE(SUM((mi.prep_seconds + COALESCE(a.prep_seconds, 0)) * oi.qty), 0)::int AS prep_seconds,
 			       COUNT(DISTINCT o.id)::int AS active_orders
@@ -309,15 +322,28 @@ func (s *Store) List(ctx context.Context, now time.Time) ([]Point, error) {
 		var p Point
 		var geo, capacityRaw []byte
 		var sched scheduleInfo
+		var breakEnd *time.Time
 		if err := rows.Scan(&p.ID, &p.Title, &p.BrandName, &p.Address, &p.Lat, &p.Lng, &geo, &p.Timezone, &capacityRaw,
 			&p.Load.WaitSeconds, &p.Load.ActiveOrders,
-			&sched.managed, &sched.onShift, &sched.nextShift); err != nil {
+			&sched.managed, &sched.onShift, &sched.nextShift, &breakEnd); err != nil {
 			return nil, fmt.Errorf("points: scan: %w", err)
 		}
 		p.Geo = json.RawMessage(geo)
 		capacity := parseCapacity(capacityRaw)
 		p.Load.AcceptETASeconds = capacity.AcceptETAMinutes * 60
 		p.Load.IsOpen, p.Load.OpensAt, p.Load.OnBreak = openState(capacity, p.Timezone, now, sched)
+		// Живой перерыв бариста сильнее расписания: точка закрыта до его конца,
+		// а гость видит не абстрактное «закрыто», а сколько минут осталось.
+		if breakEnd != nil && breakEnd.After(now) {
+			if loc, err := time.LoadLocation(p.Timezone); err == nil {
+				localEnd := breakEnd.In(loc)
+				p.Load.BreakEndsAt = localEnd.Format(time.RFC3339)
+				p.Load.BreakSecondsLeft = int64(breakEnd.Sub(now) / time.Second)
+				p.Load.IsOpen = false
+				p.Load.OnBreak = true
+				p.Load.OpensAt = localEnd.Format("15:04")
+			}
+		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -411,6 +437,14 @@ func (s *Store) PlanSlot(ctx context.Context, tx pgx.Tx, pointID string, ownPrep
 		if newDayRange(b.start, b.end).contains(nowMinutes) {
 			return SlotPlan{}, ErrPointOnBreak
 		}
+	}
+	// Живой перерыв бариста: точка закрыта, пока он не закончится. Заказ на
+	// время после перерыва не принимаем — так же, как статический перерыв,
+	// иначе гость увидит «готово», пока бариста нет на точке.
+	if breakEnd, err := breakpkg.ActiveTx(ctx, tx, pointID, now); err != nil {
+		return SlotPlan{}, err
+	} else if breakEnd != nil && breakEnd.After(now) {
+		return SlotPlan{}, ErrPointOnBreak
 	}
 
 	managed, onShift, err := scheduleStateTx(ctx, tx, pointID, now)

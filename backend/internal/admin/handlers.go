@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Incept10n/coffeely/backend/internal/auth"
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
@@ -197,6 +198,31 @@ func (h *Handlers) CreatePoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusCreated, point)
+}
+
+// GET /admin/analytics?days=30 — аналитика своих точек для кабинета владельца.
+func (h *Handlers) Analytics(w http.ResponseWriter, r *http.Request) {
+	session, ok := auth.FromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, httpx.ErrUnauthorized)
+		return
+	}
+	days := 30
+	if q := strings.TrimSpace(r.URL.Query().Get("days")); q != "" {
+		n, err := strconv.Atoi(q)
+		if err != nil || n < 1 || n > 365 {
+			httpx.WriteError(w, httpx.ErrBadRequest)
+			return
+		}
+		days = n
+	}
+	data, err := h.store.OwnerAnalytics(r.Context(), session.UserID, days, time.Now())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, data)
 }
 
 // GET /admin/points — точки владельца.

@@ -1,5 +1,6 @@
 package com.coffeely.mobile.api
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -46,6 +47,10 @@ data class PointLoadDto(
     val is_open: Boolean = false,
     val on_break: Boolean = false,
     val opens_at: String = "",
+    // Точное окончание живого перерыва бариста: гость видит, сколько минут
+    // осталось, а не абстрактное «закрыто».
+    val break_ends_at: String = "",
+    val break_seconds_left: Long = 0,
 )
 
 @Serializable
@@ -150,10 +155,20 @@ data class QueueEntryDto(
     val urgency: String = "",
 )
 
+// Состояние перерыва точки. Поле в JSON называется "break", а в Kotlin это
+// ключевое слово — поэтому SerialName и имя breakState.
+@Serializable
+data class BreakStateDto(
+    val active: Boolean = false,
+    val ends_at: String = "",
+    val seconds_left: Long = 0,
+)
+
 @Serializable
 data class QueueResponse(
     val point_id: String,
     val cancel_enabled: Boolean = false,
+    @SerialName("break") val breakState: BreakStateDto = BreakStateDto(),
     val orders: List<QueueEntryDto> = emptyList(),
 )
 
@@ -166,6 +181,9 @@ data class BaristaPointDto(
     val address: String = "",
     val shift_start: String = "",
     val shift_end: String = "",
+    val on_break: Boolean = false,
+    val break_ends_at: String = "",
+    val break_seconds_left: Long = 0,
 )
 
 @Serializable
@@ -184,6 +202,12 @@ data class BaristaShiftDto(
 
 @Serializable
 data class BaristaShiftsResponse(val shifts: List<BaristaShiftDto> = emptyList())
+
+@Serializable
+data class BreakRequest(val minutes: Int)
+
+@Serializable
+data class CancelOrderRequest(val reason: String = "")
 
 // Событие realtime-канала: {"type":"order_created"|"order_status","order":{...}}
 @Serializable

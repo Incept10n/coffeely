@@ -64,6 +64,7 @@ type Totals = {
   revenue_growth_pct: number;
   given_out_window: number;
   cancelled_window: number;
+  utilized_window: number;
   cancel_rate_pct: number;
   on_time_window: number;
   missed_window: number;
@@ -83,10 +84,24 @@ type Daily = {
   orders: number;
   given_out: number;
   cancelled: number;
+  utilized: number;
   in_flight: number;
   revenue_minor: number;
   new_clients: number;
   new_owners: number;
+};
+
+type CancelReason = { reason: string; count: number; total_minor: number };
+
+type Cancellation = {
+  id: string;
+  number: number;
+  point_title: string;
+  reason: string;
+  total_minor: number;
+  created_at: string;
+  actor: string;
+  actor_role: string;
 };
 
 type Funnel = { status: string; count: number; total_minor: number };
@@ -144,6 +159,8 @@ type Analytics = {
   owners: Owner[];
   top_items: TopItem[];
   baristas: Barista[];
+  cancel_reasons: CancelReason[];
+  cancellations: Cancellation[];
   activation: {
     clients_no_orders: number;
     owners_no_points: number;
@@ -191,6 +208,14 @@ const STATUS_LABELS: Record<string, string> = {
   ready: "Готов",
   given_out: "Выдан",
   cancelled: "Отменён",
+  utilized: "Утилизирован",
+};
+
+const ROLE_LABELS: Record<string, string> = {
+  client: "гость",
+  barista: "бариста",
+  owner: "владелец",
+  "": "неизвестно",
 };
 
 const WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
@@ -452,6 +477,8 @@ function Dashboard({
 
       <PendingPoints secret={secret} />
 
+      <LegalAcceptances secret={secret} />
+
       <div className="admin__kpis">
         <Kpi
           label="Выручка за период"
@@ -489,6 +516,11 @@ function Dashboard({
           tone={t.cancel_rate_pct > 10 ? "warn" : undefined}
         />
         <Kpi
+          label="Утилизировано"
+          value={numFmt.format(t.utilized_window)}
+          hint="гость не забрал за 10 минут"
+        />
+        <Kpi
           label="Повторные гости"
           value={pct(t.repeat_rate_pct)}
           hint={`${t.repeat_clients} из ${t.clients_with_orders} с выданным заказом`}
@@ -519,7 +551,7 @@ function Dashboard({
               label: barLabel(data.daily.length, i) ? d.date.slice(5) : undefined,
               title: `${d.date}: ${d.orders} заказов, ${money(d.revenue_minor)}, выдано ${d.given_out}`,
               caption: d.date,
-              valueLabel: `${numFmt.format(d.orders)} заказов · ${money(d.revenue_minor)} · выдано ${d.given_out} · отменено ${d.cancelled}`,
+              valueLabel: `${numFmt.format(d.orders)} заказов · ${money(d.revenue_minor)} · выдано ${d.given_out} · отменено ${d.cancelled} · утилизировано ${d.utilized}`,
             }))}
           />
         </Panel>
@@ -593,6 +625,73 @@ function Dashboard({
           </div>
         </Panel>
       </section>
+
+      <Panel title="Причины отмен" hint="за период; бариста обязан указать причину">
+        <table className="admin__table admin__table--compact">
+          <thead>
+            <tr>
+              <th>Причина</th>
+              <th className="num">Отмен</th>
+              <th className="num">Сумма</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.cancel_reasons.length === 0 && (
+              <tr>
+                <td colSpan={3} className="muted">
+                  Отмен за период не было.
+                </td>
+              </tr>
+            )}
+            {data.cancel_reasons.map((r) => (
+              <tr key={r.reason}>
+                <td>{r.reason}</td>
+                <td className="num">{numFmt.format(r.count)}</td>
+                <td className="num">{money(r.total_minor)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Panel>
+
+      <Panel title="Отмены: кто и почему" hint="последние 100 — для разбора спорных случаев">
+        <div className="admin__scroll">
+          <table className="admin__table">
+            <thead>
+              <tr>
+                <th>Заказ</th>
+                <th>Точка</th>
+                <th>Причина</th>
+                <th>Кто</th>
+                <th className="num">Сумма</th>
+                <th>Когда</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.cancellations.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="muted">
+                    Отмен за период не было.
+                  </td>
+                </tr>
+              )}
+              {data.cancellations.map((c) => (
+                <tr key={c.id}>
+                  <td>№{c.number}</td>
+                  <td>{c.point_title}</td>
+                  <td>{c.reason}</td>
+                  <td>
+                    {c.actor || "—"}
+                    <span className="admin__sub"> · {ROLE_LABELS[c.actor_role] ?? c.actor_role}</span>
+                  </td>
+                  <td className="num">{money(c.total_minor)}</td>
+                  <td>{c.created_at}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
 
       <Panel title="Точки" hint="окно: заказы, деньги, дедлайны, загрузка ёмкости">
         <button type="button" className="admin__csv" onClick={exportPoints}>
@@ -1074,6 +1173,133 @@ function PendingPoints({ secret }: { secret: string }) {
             </tbody>
           </table>
         </div>
+      )}
+    </section>
+  );
+}
+
+/* --------------------------- Согласия ----------------------------------- */
+
+type LegalAcceptance = {
+  email: string;
+  role: string;
+  kind: string;
+  version: string;
+  hash: string;
+  accepted_at: string;
+  ip: string;
+  user_agent: string;
+};
+
+type LegalAcceptanceData = {
+  window_days: number;
+  summary: { kind: string; version: string; count: number }[];
+  rows: LegalAcceptance[];
+};
+
+// Кто принял какую редакцию документов, когда и с какого адреса/клиента.
+// Это доказательство согласия: версия + хеш текста + IP + User-Agent.
+function LegalAcceptances({ secret }: { secret: string }) {
+  const [data, setData] = useState<LegalAcceptanceData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api<LegalAcceptanceData>("/internal/admin/legal-acceptances?days=90", {
+        headers: { "X-Admin-Secret": secret },
+      });
+      setData(res);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "не удалось загрузить согласия");
+    }
+  }, [secret]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  function exportCsv() {
+    if (!data) return;
+    downloadCsv(`coffeely-legal-acceptances-${new Date().toISOString().slice(0, 10)}.csv`, [
+      ["Email", "Роль", "Документ", "Версия", "Хеш", "Принято", "IP", "User-Agent"],
+      ...data.rows.map((r) => [
+        r.email, r.role, r.kind, r.version, r.hash, r.accepted_at, r.ip, r.user_agent,
+      ]),
+    ]);
+  }
+
+  return (
+    <section className="admin__panel">
+      <div className="admin__panel-head">
+        <h2 className="admin__panel-title">Согласия на документы</h2>
+        <p className="admin__panel-hint">
+          Кто принял редакцию, когда, с какого IP и клиента. Хранится 90 дней в этом
+          отчёте, в базе — бессрочно.
+        </p>
+      </div>
+      {error && <p className="owner__error">{error}</p>}
+      {!data ? (
+        <p className="owner__hint">Загружаем согласия…</p>
+      ) : (
+        <>
+          <div className="admin__activation">
+            {data.summary.length === 0 && (
+              <p className="owner__hint">За 90 дней согласий не было.</p>
+            )}
+            {data.summary.map((s) => (
+              <Kpi
+                key={`${s.kind}-${s.version}`}
+                label={`${s.kind} · ${s.version}`}
+                value={numFmt.format(s.count)}
+                hint="акцептов за 90 дней"
+              />
+            ))}
+          </div>
+          <div className="admin__table-wrap">
+            <table className="admin__table admin__table--compact">
+              <thead>
+                <tr>
+                  <th>Кто</th>
+                  <th>Документ</th>
+                  <th>Принято</th>
+                  <th>IP</th>
+                  <th>Клиент</th>
+                  <th>Хеш</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.rows.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="muted">
+                      Согласий пока нет.
+                    </td>
+                  </tr>
+                )}
+                {data.rows.slice(0, 200).map((r, i) => (
+                  <tr key={`${r.email}-${r.kind}-${r.version}-${r.accepted_at}-${i}`}>
+                    <td>
+                      {r.email || "—"}
+                      <span className="admin__sub"> · {ROLE_LABELS[r.role] ?? r.role}</span>
+                    </td>
+                    <td>
+                      {r.kind} · {r.version}
+                    </td>
+                    <td>{r.accepted_at}</td>
+                    <td>{r.ip || "—"}</td>
+                    <td className="admin__sub">{r.user_agent || "—"}</td>
+                    <td className="admin__sub">{r.hash.slice(0, 12)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {data.rows.length > 0 && (
+            <button type="button" className="admin__csv" onClick={exportCsv}>
+              Скачать CSV
+            </button>
+          )}
+        </>
       )}
     </section>
   );

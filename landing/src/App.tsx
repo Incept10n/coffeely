@@ -137,6 +137,7 @@ export default function App() {
   const path = window.location.pathname;
   if (path.startsWith("/admin")) return <AdminPanel />;
   if (path.startsWith("/owner/register")) return <OwnerRegister />;
+  if (path.startsWith("/owner/analytics")) return <OwnerAnalytics />;
   if (path.startsWith("/owner")) return <OwnerCabinet />;
   if (path.startsWith("/offer-owners")) return <LegalPage kind="offer-owners" fallbackTitle="Публичная оферта для владельцев кофеен" />;
   if (path.startsWith("/offer")) return <LegalPage kind="offer-guests" fallbackTitle="Публичная оферта для гостей" />;
@@ -927,6 +928,17 @@ function OwnerCabinet() {
         window.location.href = "/";
       }}
     >
+      <section className="owner__block">
+        <h3>Аналитика</h3>
+        <p className="owner__hint">
+          Заказы, выручка, соблюдение дедлайнов, причины отмен и загрузка по часам —
+          только по вашим точкам.
+        </p>
+        <a className="button button--ghost" href="/owner/analytics">
+          Открыть аналитику →
+        </a>
+      </section>
+
       {profileOk && (
         <section className="owner__block">
           <h3>Кофейня</h3>
@@ -2791,5 +2803,420 @@ function OwnerShell({
         </div>
       </footer>
     </>
+  );
+}
+
+/* --------------------------- Аналитика владельца ------------------------- */
+
+type OAWindow = { days: number; from: string; to: string };
+
+type OATotals = {
+  orders: number;
+  given_out: number;
+  cancelled: number;
+  utilized: number;
+  active_orders: number;
+  overdue_now: number;
+  revenue_minor: number;
+  aov_minor: number;
+  on_time: number;
+  missed: number;
+  on_time_pct: number;
+  avg_make_seconds: number;
+  avg_pickup_delay_seconds: number;
+  repeat_clients: number;
+  clients_with_orders: number;
+  repeat_rate_pct: number;
+};
+
+type OADaily = {
+  date: string;
+  orders: number;
+  given_out: number;
+  cancelled: number;
+  utilized: number;
+  revenue_minor: number;
+};
+
+type OAPoint = {
+  id: string;
+  title: string;
+  address: string;
+  orders: number;
+  given_out: number;
+  cancelled: number;
+  utilized: number;
+  revenue_minor: number;
+  aov_minor: number;
+  on_time: number;
+  missed: number;
+  on_time_pct: number;
+  active_orders: number;
+  overdue_now: number;
+  on_break: boolean;
+  break_seconds_left: number;
+};
+
+type OABucket = { key: number; orders: number };
+type OATopItem = { title: string; qty: number; revenue_minor: number };
+type OACancelReason = { reason: string; count: number };
+
+type OwnerAnalyticsData = {
+  window: OAWindow;
+  totals: OATotals;
+  daily: OADaily[];
+  points: OAPoint[];
+  hours: OABucket[];
+  weekdays: OABucket[];
+  top_items: OATopItem[];
+  cancel_reasons: OACancelReason[];
+  points_on_break: number;
+};
+
+const oaNum = new Intl.NumberFormat("ru-RU");
+const oaMoneyFmt = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
+function oaMoney(minor: number): string {
+  return `${oaMoneyFmt.format(Math.round(minor / 100))} ₽`;
+}
+function oaPct(v: number): string {
+  return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(v)}%`;
+}
+function oaDuration(seconds: number): string {
+  if (seconds <= 0) return "—";
+  if (seconds < 60) return `${Math.round(seconds)} с`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} мин`;
+  const h = Math.floor(seconds / 3600);
+  const m = Math.round((seconds % 3600) / 60);
+  return m > 0 ? `${h} ч ${m} мин` : `${h} ч`;
+}
+
+// Отдельная страница владельца: базовая аналитика, которая важна ему самому.
+// Это не внутренняя админка создателей и не CRM-биллинг — только свои точки.
+function OwnerAnalytics() {
+  const [state, setState] = useState<"loading" | "login" | "ready">("loading");
+  const [days, setDays] = useState(30);
+  const [data, setData] = useState<OwnerAnalyticsData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onExpired = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail;
+      setAuthNotice(detail?.message ?? "Сессия истекла — войдите снова.");
+      setState("login");
+    };
+    window.addEventListener("coffeely:session-expired", onExpired);
+    return () => window.removeEventListener("coffeely:session-expired", onExpired);
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      const t = loadTokens();
+      if (!t) {
+        setState("login");
+        return;
+      }
+      try {
+        const me = await api<User>("/auth/me", { token: t.access });
+        if (me.role !== "owner") throw new Error("не владелец");
+        setState("ready");
+      } catch {
+        clearTokens();
+        setState("login");
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (state !== "ready") return;
+    void (async () => {
+      try {
+        const t = loadTokens();
+        const res = await api<OwnerAnalyticsData>(`/admin/analytics?days=${days}`, {
+          token: t?.access,
+        });
+        setData(res);
+        setError(null);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "не удалось загрузить аналитику");
+      }
+    })();
+  }, [state, days]);
+
+  if (state === "loading") {
+    return (
+      <OwnerShell title="Аналитика" subtitle="Загружаем…">
+        <p className="owner__hint">…</p>
+      </OwnerShell>
+    );
+  }
+  if (state === "login") {
+    return <OwnerLogin notice={authNotice} onDone={() => setState("ready")} />;
+  }
+
+  const t = data?.totals;
+  const maxDaily = Math.max(1, ...(data?.daily ?? []).map((d) => d.orders));
+
+  return (
+    <OwnerShell
+      title="Аналитика"
+      subtitle={
+        data
+          ? `${data.window.from} — ${data.window.to} · по вашим точкам`
+          : "Загружаем аналитику…"
+      }
+      onLogout={() => {
+        const tk = loadTokens();
+        if (tk) void api("/auth/logout", { body: { refresh_token: tk.refresh } });
+        clearTokens();
+        window.location.href = "/";
+      }}
+    >
+      <section className="owner__block">
+        <div className="admin__controls">
+          <a className="button button--ghost" href="/owner">
+            ← В кабинет
+          </a>
+          <div className="admin__seg">
+            {[7, 30, 90].map((d) => (
+              <button
+                type="button"
+                key={d}
+                className={d === days ? "admin__seg-btn admin__seg-btn--on" : "admin__seg-btn"}
+                onClick={() => setDays(d)}
+              >
+                {d} дней
+              </button>
+            ))}
+          </div>
+        </div>
+        {error && <p className="owner__error">{error}</p>}
+        {!data && <p className="owner__hint">Загружаем аналитику…</p>}
+      </section>
+
+      {data && t && (
+        <>
+          <div className="admin__kpis">
+            <div className="admin__kpi">
+              <p className="admin__kpi-label">Выручка</p>
+              <p className="admin__kpi-value">{oaMoney(t.revenue_minor)}</p>
+              <p className="admin__kpi-hint">выдано {oaNum.format(t.given_out)} заказов</p>
+            </div>
+            <div className="admin__kpi">
+              <p className="admin__kpi-label">Заказы</p>
+              <p className="admin__kpi-value">{oaNum.format(t.orders)}</p>
+              <p className="admin__kpi-hint">сейчас в работе {oaNum.format(t.active_orders)}</p>
+            </div>
+            <div className="admin__kpi">
+              <p className="admin__kpi-label">Средний чек</p>
+              <p className="admin__kpi-value">{oaMoney(t.aov_minor)}</p>
+              <p className="admin__kpi-hint">по выданным заказам</p>
+            </div>
+            <div className="admin__kpi">
+              <p className="admin__kpi-label">Дедлайн</p>
+              <p className="admin__kpi-value">{oaPct(t.on_time_pct)}</p>
+              <p className="admin__kpi-hint">
+                вовремя {t.on_time} · промах {t.missed}
+              </p>
+            </div>
+            <div className="admin__kpi">
+              <p className="admin__kpi-label">Отмены</p>
+              <p className="admin__kpi-value">{oaNum.format(t.cancelled)}</p>
+              <p className="admin__kpi-hint">утилизировано {t.utilized}</p>
+            </div>
+            <div className="admin__kpi">
+              <p className="admin__kpi-label">Повторные гости</p>
+              <p className="admin__kpi-value">{oaPct(t.repeat_rate_pct)}</p>
+              <p className="admin__kpi-hint">
+                {t.repeat_clients} из {t.clients_with_orders}
+              </p>
+            </div>
+            <div className="admin__kpi">
+              <p className="admin__kpi-label">Производство</p>
+              <p className="admin__kpi-value">{oaDuration(t.avg_make_seconds)}</p>
+              <p className="admin__kpi-hint">в работе → готов</p>
+            </div>
+            <div className="admin__kpi">
+              <p className="admin__kpi-label">Точки на перерыве</p>
+              <p className="admin__kpi-value">{oaNum.format(data.points_on_break)}</p>
+              <p className="admin__kpi-hint">сейчас закрыты баристой</p>
+            </div>
+          </div>
+
+          <section className="admin__panel">
+            <div className="admin__panel-head">
+              <h2 className="admin__panel-title">Заказы по дням</h2>
+              <span className="admin__panel-hint">высота — число заказов</span>
+            </div>
+            <div className="admin__bars">
+              {data.daily.map((d) => (
+                <div
+                  className="admin__bar-wrap"
+                  key={d.date}
+                  title={`${d.date}: ${d.orders} заказов, ${oaMoney(d.revenue_minor)}`}
+                >
+                  <div
+                    className={`admin__bar${d.orders === 0 ? " admin__bar--zero" : ""}`}
+                    style={{ height: `${Math.round((d.orders / maxDaily) * 100)}%` }}
+                  />
+                  {data.daily.length <= 14 && (
+                    <span className="admin__bar-label">{d.date.slice(5)}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="admin__panel">
+            <div className="admin__panel-head">
+              <h2 className="admin__panel-title">Точки</h2>
+              <span className="admin__panel-hint">за период</span>
+            </div>
+            <div className="admin__scroll">
+              <table className="admin__table">
+                <thead>
+                  <tr>
+                    <th>Точка</th>
+                    <th className="num">Заказы</th>
+                    <th className="num">Выручка</th>
+                    <th className="num">Ср. чек</th>
+                    <th className="num">Дедлайн</th>
+                    <th className="num">Отмены</th>
+                    <th className="num">Сейчас</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.points.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="muted">
+                        Точек пока нет.
+                      </td>
+                    </tr>
+                  )}
+                  {data.points.map((p) => (
+                    <tr key={p.id}>
+                      <td>
+                        <strong>{p.title}</strong>
+                        {p.address ? <span className="admin__sub"> · {p.address}</span> : null}
+                        {p.on_break && (
+                          <span className="admin__tag admin__tag--off">
+                            перерыв · {Math.ceil(p.break_seconds_left / 60)} мин
+                          </span>
+                        )}
+                      </td>
+                      <td className="num">{oaNum.format(p.orders)}</td>
+                      <td className="num">{oaMoney(p.revenue_minor)}</td>
+                      <td className="num">{oaMoney(p.aov_minor)}</td>
+                      <td className="num">{oaPct(p.on_time_pct)}</td>
+                      <td className="num">
+                        {p.cancelled}
+                        {p.utilized > 0 && <span className="admin__sub"> · утил. {p.utilized}</span>}
+                      </td>
+                      <td className="num">
+                        {p.active_orders}
+                        {p.overdue_now > 0 && (
+                          <span className="admin__tag admin__tag--danger">
+                            {p.overdue_now} просм.
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="admin__panels">
+            <section className="admin__panel">
+              <div className="admin__panel-head">
+                <h2 className="admin__panel-title">Топ позиций</h2>
+                <span className="admin__panel-hint">по выручке</span>
+              </div>
+              <table className="admin__table admin__table--compact">
+                <thead>
+                  <tr>
+                    <th>Позиция</th>
+                    <th className="num">Штук</th>
+                    <th className="num">Выручка</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.top_items.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="muted">
+                        Заказов ещё не было.
+                      </td>
+                    </tr>
+                  )}
+                  {data.top_items.map((it) => (
+                    <tr key={it.title}>
+                      <td>{it.title}</td>
+                      <td className="num">{oaNum.format(it.qty)}</td>
+                      <td className="num">{oaMoney(it.revenue_minor)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+
+            <section className="admin__panel">
+              <div className="admin__panel-head">
+                <h2 className="admin__panel-title">Причины отмен</h2>
+                <span className="admin__panel-hint">за период</span>
+              </div>
+              <table className="admin__table admin__table--compact">
+                <thead>
+                  <tr>
+                    <th>Причина</th>
+                    <th className="num">Отмен</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.cancel_reasons.length === 0 && (
+                    <tr>
+                      <td colSpan={2} className="muted">
+                        Отмен не было.
+                      </td>
+                    </tr>
+                  )}
+                  {data.cancel_reasons.map((r) => (
+                    <tr key={r.reason}>
+                      <td>{r.reason}</td>
+                      <td className="num">{r.count}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          </section>
+
+          <section className="admin__panel">
+            <div className="admin__panel-head">
+              <h2 className="admin__panel-title">Нагрузка по часам</h2>
+              <span className="admin__panel-hint">локальное время точек</span>
+            </div>
+            <div className="admin__bars">
+              {data.hours.map((h) => {
+                const maxHour = Math.max(1, ...data.hours.map((x) => x.orders));
+                return (
+                  <div
+                    className="admin__bar-wrap"
+                    key={h.key}
+                    title={`${h.key}:00 — ${h.orders} заказов`}
+                  >
+                    <div
+                      className={`admin__bar${h.orders === 0 ? " admin__bar--zero" : ""}`}
+                      style={{ height: `${Math.round((h.orders / maxHour) * 100)}%` }}
+                    />
+                    {h.key % 3 === 0 && <span className="admin__bar-label">{h.key}</span>}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </>
+      )}
+    </OwnerShell>
   );
 }
