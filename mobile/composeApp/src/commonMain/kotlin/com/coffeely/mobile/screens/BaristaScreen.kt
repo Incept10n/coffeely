@@ -20,6 +20,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,6 +42,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -485,15 +488,27 @@ private fun KdsBreakBar(
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                Text(
-                    if (active) {
-                        "осталось ${breakMinutesLeft(state.seconds_left)} · до ${hhmm(state.ends_at)}"
-                    } else {
-                        "Гости могут оформлять заказы"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (active) {
+                    // Две короткие строки вместо одной длинной: на узком экране
+                    // «осталось 30 мин · до 14:30» переносилось посреди фразы
+                    // и выглядело криво.
+                    Text(
+                        "осталось ${breakMinutesLeft(state.seconds_left)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "до ${hhmm(state.ends_at)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(
+                        "Гости могут оформлять заказы",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             if (active) {
                 TextButton(onClick = onEnd) { Text("Выйти") }
@@ -504,6 +519,7 @@ private fun KdsBreakBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BreakDurationDialog(
     onDismiss: () -> Unit,
@@ -534,9 +550,19 @@ private fun BreakDurationDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Быстрые варианты переносятся на следующую строку: в узком
+                // диалоге пять кнопок в Row обрезали «30», и последний вариант
+                // выглядел сломанным. Чипы укладываются сами.
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     listOf(5, 10, 15, 20, 30).forEach { m ->
-                        TextButton(onClick = { minutes = m.toString() }) { Text("$m") }
+                        FilterChip(
+                            selected = minutes == m.toString(),
+                            onClick = { minutes = m.toString() },
+                            label = { Text("$m мин") },
+                        )
                     }
                 }
                 Text(
