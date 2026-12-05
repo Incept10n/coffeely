@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -53,7 +54,7 @@ import kotlinx.coroutines.launch
 // отдельное окно регистрации. Пользователь не упирается в серую кнопку, а сразу
 // видит, что нужно ввести.
 @Composable
-fun LoginScreen(api: ApiClient, onLoggedIn: (UserDto) -> Unit) {
+fun LoginScreen(api: ApiClient, notice: String? = null, onLoggedIn: (UserDto) -> Unit) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -74,8 +75,11 @@ fun LoginScreen(api: ApiClient, onLoggedIn: (UserDto) -> Unit) {
         api.authProviders().onSuccess { yandexAvailable = it.yandex }
     }
 
-    fun enter(resp: AuthResponse) {
+    suspend fun enter(resp: AuthResponse, acceptTerms: Boolean = false) {
         TokenStore.set(resp.tokens.access_token, resp.tokens.refresh_token)
+        // Регистрация уже содержит обязательный чекбокс — фиксируем акцепт
+        // сразу, чтобы после входа не показывать тот же запрос повторно.
+        if (acceptTerms) api.acceptLegal()
         showRegister = false
         verifyTarget = null
         onLoggedIn(resp.user)
@@ -112,6 +116,7 @@ fun LoginScreen(api: ApiClient, onLoggedIn: (UserDto) -> Unit) {
                     if (tokens != null) {
                         // Почта не настроена (dev): регистрация сразу выдаёт сессию.
                         TokenStore.set(tokens.access_token, tokens.refresh_token)
+                        api.acceptLegal()
                         showRegister = false
                         onLoggedIn(resp.user)
                     } else {
@@ -176,6 +181,21 @@ fun LoginScreen(api: ApiClient, onLoggedIn: (UserDto) -> Unit) {
                     "кофе к точному времени готовности",
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                notice?.let {
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
                 Spacer(Modifier.height(32.dp))
 
                 OutlinedTextField(
@@ -253,7 +273,8 @@ fun LoginScreen(api: ApiClient, onLoggedIn: (UserDto) -> Unit) {
     if (showRegister) {
         var regEmail by remember { mutableStateOf(email) }
         var regPassword by remember { mutableStateOf(password) }
-        val canSubmit = regEmail.isNotBlank() && regPassword.length >= 8 && !busy
+        var agreed by remember { mutableStateOf(false) }
+        val canSubmit = regEmail.isNotBlank() && regPassword.length >= 8 && agreed && !busy
 
         AlertDialog(
             onDismissRequest = { if (!busy) showRegister = false },
@@ -285,6 +306,20 @@ fun LoginScreen(api: ApiClient, onLoggedIn: (UserDto) -> Unit) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = agreed, onCheckedChange = { agreed = it })
+                        Text(
+                            "Принимаю оферту и политику обработки данных",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Row {
+                        LegalDocLink(api, "offer-guests", "Оферта")
+                        LegalDocLink(api, "privacy", "Политика")
+                    }
                     error?.let {
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -360,7 +395,7 @@ fun LoginScreen(api: ApiClient, onLoggedIn: (UserDto) -> Unit) {
                             verifyBusy = true
                             verifyError = null
                             api.verifyEmail(target, code).fold(
-                                { resp -> enter(resp) },
+                                { resp -> enter(resp, acceptTerms = true) },
                                 { verifyError = it.message ?: "ошибка сети" },
                             )
                             verifyBusy = false

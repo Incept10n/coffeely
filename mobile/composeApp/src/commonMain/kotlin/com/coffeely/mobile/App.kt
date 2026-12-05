@@ -14,10 +14,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.coffeely.mobile.api.ApiClient
+import com.coffeely.mobile.api.SessionBus
 import com.coffeely.mobile.api.TokenStore
 import com.coffeely.mobile.api.UserDto
 import com.coffeely.mobile.screens.BaristaScreen
 import com.coffeely.mobile.screens.ClientFlow
+import com.coffeely.mobile.screens.LegalGate
 import com.coffeely.mobile.screens.LoginScreen
 import com.coffeely.mobile.screens.UpdateGate
 import com.coffeely.mobile.ui.CoffeelyTheme
@@ -26,6 +28,7 @@ import com.coffeely.mobile.ui.CoffeelyTheme
 fun App() {
     var user by remember { mutableStateOf<UserDto?>(null) }
     var booting by remember { mutableStateOf(true) }
+    var authNotice by remember { mutableStateOf<String?>(null) }
     val api = remember { ApiClient() }
 
     fun logout() {
@@ -33,28 +36,27 @@ fun App() {
         user = null
     }
 
+    // ApiClient сам обновляет access-токен при 401. Когда refresh уже нельзя
+    // использовать (месяц без визитов или отзыв), он очищает сессию и шлёт
+    // событие — здесь возвращаем гостя на экран входа с человеческим текстом.
+    LaunchedEffect(Unit) {
+        SessionBus.expired.collect { event ->
+            user = null
+            authNotice = if (event.idle) {
+                "Вы давно не заходили — прошло больше месяца. Пожалуйста, войдите снова."
+            } else {
+                "Сессия истекла — войдите снова."
+            }
+        }
+    }
+
     // При старте поднимаем сохранённую сессию: гость сразу видит свои заказы.
+    // ApiClient сам обновит истёкший access по refresh; если refresh просрочен,
+    // SessionBus вернёт на экран входа с текстом «вы давно не заходили».
     LaunchedEffect(Unit) {
         TokenStore.restore()
         if (TokenStore.access != null) {
-            api.me().fold(
-                { user = it },
-                {
-                    // access истёк (15 минут) — обновляем по refresh-токену.
-                    val refresh = TokenStore.refresh
-                    if (refresh == null) {
-                        TokenStore.clear()
-                    } else {
-                        api.refresh(refresh).fold(
-                            { resp ->
-                                TokenStore.set(resp.tokens.access_token, resp.tokens.refresh_token)
-                                user = resp.user
-                            },
-                            { TokenStore.clear() },
-                        )
-                    }
-                },
-            )
+            api.me().onSuccess { user = it }
         }
         booting = false
     }
@@ -76,9 +78,18 @@ fun App() {
                         CircularProgressIndicator()
                     }
 
-                    current == null -> LoginScreen(api) { user = it }
-                    current.role == "barista" -> BaristaScreen(api, onLogout = ::logout)
-                    else -> ClientFlow(api, onLogout = ::logout)
+                    current == null -> LoginScreen(api, notice = authNotice) {
+                        authNotice = null
+                        user = it
+                    }
+
+                    else -> LegalGate(api) {
+                        if (current.role == "barista") {
+                            BaristaScreen(api, onLogout = ::logout)
+                        } else {
+                            ClientFlow(api, onLogout = ::logout)
+                        }
+                    }
                 }
             }
         }

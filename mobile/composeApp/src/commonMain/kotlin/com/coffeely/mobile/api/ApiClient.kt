@@ -9,6 +9,8 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
@@ -17,6 +19,8 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 
 // Адрес API приходит из сборки (BuildConfig.API_BASE_URL): в CI — прод,
@@ -42,41 +46,47 @@ class ApiClient(baseUrl: String = platformApiBaseUrl()) {
         install(WebSockets)
     }
 
+    // Обновление access-токена сериализуем: параллельные 401 не должны
+    // ротировать refresh несколько раз (старый токен сгорит как «reuse»).
+    private val refreshMutex = Mutex()
+
     // --- аутентификация ---
 
     suspend fun register(email: String, password: String): Result<RegisterResponse> = runCatching {
-        postJson("/auth/register", RegisterRequest(email, password))
+        postJson("/auth/register", RegisterRequest(email, password), auth = false)
     }
 
     // Код из письма → подтверждение email и токены (вход сразу после регистрации).
     suspend fun verifyEmail(email: String, code: String): Result<AuthResponse> = runCatching {
-        postJson("/auth/verify-email", VerifyEmailRequest(email, code))
+        postJson("/auth/verify-email", VerifyEmailRequest(email, code), auth = false)
     }
 
     suspend fun resendVerification(email: String): Result<ResendVerificationResponse> = runCatching {
-        postJson("/auth/resend-verification", ResendVerificationRequest(email))
+        postJson("/auth/resend-verification", ResendVerificationRequest(email), auth = false)
     }
 
     suspend fun login(email: String, password: String): Result<AuthResponse> = runCatching {
-        postJson("/auth/login", LoginRequest(email, password))
+        postJson("/auth/login", LoginRequest(email, password), auth = false)
     }
 
     suspend fun refresh(refreshToken: String): Result<AuthResponse> = runCatching {
-        postJson("/auth/refresh", RefreshRequest(refreshToken))
+        postJson("/auth/refresh", RefreshRequest(refreshToken), auth = false)
     }
 
     suspend fun me(): Result<UserDto> = runCatching { getJson("/auth/me") }
 
     // Яндекс ID как дополнительный способ входа: токен приходит из LoginSDK.
-    suspend fun authProviders(): Result<ProvidersResponse> = runCatching { getJson("/auth/providers") }
+    suspend fun authProviders(): Result<ProvidersResponse> = runCatching {
+        getJson("/auth/providers", auth = false)
+    }
 
     // Проверка обновлений приложения. Эндпоинт публичный: спрашиваем до входа,
     // иначе гость со сломанной версией упрётся в логин и не узнает об обновлении.
     suspend fun appVersion(versionCode: Int): Result<AppVersionDto> = runCatching {
-        getJson("/app/version?platform=$platformName&version_code=$versionCode")
+        getJson("/app/version?platform=$platformName&version_code=$versionCode", auth = false)
     }
     suspend fun loginWithYandex(token: String): Result<AuthResponse> = runCatching {
-        postJson("/auth/yandex/token", YandexTokenRequest(token))
+        postJson("/auth/yandex/token", YandexTokenRequest(token), auth = false)
     }
 
     suspend fun logout(refreshToken: String): Result<Unit> = runCatching {
@@ -87,6 +97,18 @@ class ApiClient(baseUrl: String = platformApiBaseUrl()) {
         }
         if (!resp.status.isSuccess()) throw ApiException("не удалось выйти (${resp.status.value})")
     }
+
+    // --- юридические документы ---
+
+    suspend fun legalStatus(): Result<LegalStatusDto> = runCatching { getJson("/legal/acceptance") }
+
+    suspend fun legalDocument(kind: String): Result<LegalDocumentDto> = runCatching {
+        getJson("/legal/documents/$kind", auth = false)
+    }
+
+    // Пустой список = принять все текущие документы роли (после регистрации).
+    suspend fun acceptLegal(documents: List<LegalDocRef> = emptyList()): Result<LegalStatusDto> =
+        runCatching { postJson("/legal/acceptance", AcceptLegalRequest(documents)) }
 
     // --- клиентский флоу ---
 
@@ -102,6 +124,12 @@ class ApiClient(baseUrl: String = platformApiBaseUrl()) {
     suspend fun order(id: String): Result<OrderDto> = runCatching { getJson("/orders/$id") }
 
     suspend fun myOrders(): Result<OrdersResponse> = runCatching { getJson("/orders") }
+
+    // Гость отменяет заказ, пока бариста не перевёл его в производство.
+    suspend fun cancelOrder(id: String): Result<OrderDto> = runCatching {
+        val resp = send { client.post("$base/orders/$id/cancel") { addAuth() } }
+        resp.bodyOrThrow<OrderDto>()
+    }
 
     // --- бариста (KDS) ---
 
@@ -152,23 +180,97 @@ class ApiClient(baseUrl: String = platformApiBaseUrl()) {
 
     // --- транспорт ---
 
-    private suspend inline fun <reified T> getJson(path: String): T {
-        val resp = client.get("$base$path") {
-            TokenStore.access?.let { header("Authorization", "Bearer $it") }
+    private suspend inline fun <reified T> getJson(path: String, auth: Boolean = true): T {
+        val resp = if (auth) send { client.get("$base$path") { addAuth() } } else {
+            client.get("$base$path")
         }
         return resp.bodyOrThrow()
     }
 
-    private suspend inline fun <reified T> postJson(path: String, body: Any): T {
-        val resp = client.post("$base$path") {
-            contentType(ContentType.Application.Json)
-            setBody(body)
-            TokenStore.access?.let { header("Authorization", "Bearer $it") }
+    private suspend inline fun <reified T> postJson(path: String, body: Any, auth: Boolean = true): T {
+        val resp = if (auth) send {
+            client.post("$base$path") {
+                jsonBody(body)
+                addAuth()
+            }
+        } else {
+            client.post("$base$path") { jsonBody(body) }
         }
         return resp.bodyOrThrow()
     }
 
-    private suspend inline fun <reified T> io.ktor.client.statement.HttpResponse.bodyOrThrow(): T {
+    private fun io.ktor.client.request.HttpRequestBuilder.jsonBody(body: Any) {
+        contentType(ContentType.Application.Json)
+        setBody(body)
+    }
+
+    private fun io.ktor.client.request.HttpRequestBuilder.addAuth() {
+        TokenStore.access?.let { header("Authorization", "Bearer $it") }
+    }
+
+    // send выполняет запрос и при 401 один раз обновляет сессию. Если refresh
+    // просрочен (гость не заходил месяц), TokenStore очищается, а SessionBus
+    // сообщает приложению: «вы давно не заходили — войдите снова».
+    private suspend fun send(request: suspend () -> HttpResponse): HttpResponse {
+        val usedAccess = TokenStore.access
+        val first = request()
+        if (first.status.value != 401 || usedAccess == null) return first
+
+        // Тело ответа нужно прочитать, иначе соединение остаётся занятым.
+        val errorText = runCatching { first.bodyAsText() }.getOrNull().orEmpty()
+        if (refreshAccess(usedAccess)) {
+            return request()
+        }
+        val code = runCatching { json.decodeFromString<ErrorResponse>(errorText).code }
+            .getOrNull().orEmpty()
+        throw ApiException(
+            message = when (code) {
+                "session_expired" -> "Вы давно не заходили — войдите снова."
+                else -> "Сессия истекла — войдите снова."
+            },
+            code = code.ifBlank { "unauthorized" },
+        )
+    }
+
+    private suspend fun refreshAccess(usedAccess: String?): Boolean {
+        val refresh = TokenStore.refresh ?: run {
+            expireSession(idle = false)
+            return false
+        }
+        return refreshMutex.withLock {
+            // Пока ждали мьютекс, другая корутина уже обновила access.
+            if (TokenStore.access != null && TokenStore.access != usedAccess) {
+                return@withLock true
+            }
+            val resp = runCatching {
+                client.post("$base/auth/refresh") {
+                    contentType(ContentType.Application.Json)
+                    setBody(RefreshRequest(refresh))
+                }
+            }.getOrElse {
+                expireSession(idle = false)
+                return@withLock false
+            }
+            if (!resp.status.isSuccess()) {
+                val code = runCatching { resp.body<ErrorResponse>().code }.getOrNull().orEmpty()
+                expireSession(idle = code == "session_expired")
+                return@withLock false
+            }
+            val data = runCatching { resp.body<AuthResponse>() }.getOrElse {
+                expireSession(idle = false)
+                return@withLock false
+            }
+            TokenStore.set(data.tokens.access_token, data.tokens.refresh_token)
+            true
+        }
+    }
+
+    private fun expireSession(idle: Boolean) {
+        TokenStore.clear()
+        SessionBus.notifyExpired(idle)
+    }
+
+    private suspend inline fun <reified T> HttpResponse.bodyOrThrow(): T {
         if (!status.isSuccess()) {
             val parsed = runCatching { body<ErrorResponse>() }.getOrNull()
             throw ApiException(

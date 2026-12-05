@@ -1025,6 +1025,9 @@ private fun OrderStatusScreen(
 ) {
     var current by remember { mutableStateOf(order) }
     var refreshing by remember { mutableStateOf(false) }
+    var confirmCancel by remember { mutableStateOf(false) }
+    var cancelBusy by remember { mutableStateOf(false) }
+    var cancelError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(order.id) {
@@ -1131,6 +1134,24 @@ private fun OrderStatusScreen(
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.primary,
                 )
+                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    onClick = { confirmCancel = true },
+                    enabled = !cancelBusy,
+                ) {
+                    Text(
+                        if (cancelBusy) "Отменяем…" else "Отменить заказ",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            cancelError?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
             Spacer(Modifier.height(24.dp))
             LinearProgressIndicator(
@@ -1164,6 +1185,50 @@ private fun OrderStatusScreen(
             }
         }
         }
+    }
+    if (confirmCancel) {
+        AlertDialog(
+            onDismissRequest = { if (!cancelBusy) confirmCancel = false },
+            title = { Text("Отменить заказ №${current.number}?") },
+            text = {
+                Text(
+                    "Пока бариста не начал готовить, отмена бесплатна. " +
+                        "После начала приготовления отменить заказ можно только через кофейню.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            cancelBusy = true
+                            cancelError = null
+                            api.cancelOrder(current.id).fold(
+                                { current = it },
+                                { e ->
+                                    cancelError = if (e is com.coffeely.mobile.api.ApiException &&
+                                        e.code == "cancel_too_late"
+                                    ) {
+                                        "Заказ уже готовится — отменить можно только через кофейню."
+                                    } else {
+                                        e.message ?: "не удалось отменить заказ"
+                                    }
+                                },
+                            )
+                            cancelBusy = false
+                            confirmCancel = false
+                        }
+                    },
+                    enabled = !cancelBusy,
+                ) {
+                    Text(if (cancelBusy) "Отменяем…" else "Отменить заказ")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCancel = false }, enabled = !cancelBusy) {
+                    Text("Оставить")
+                }
+            },
+        )
     }
 }
 

@@ -34,22 +34,93 @@ function clearTokens() {
 
 type ApiOpts = { method?: string; body?: unknown; token?: string | null };
 
-async function api<T>(path: string, opts: ApiOpts = {}): Promise<T> {
-  const res = await fetch(API + path, {
-    method: opts.method ?? (opts.body ? "POST" : "GET"),
-    headers: {
-      "Content-Type": "application/json",
-      ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
-    },
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
+// ApiError сохраняет машинный код: по нему фронт отличает просроченную сессию
+// (session_expired) от обычной ошибки входа.
+class ApiError extends Error {
+  code: string;
+  constructor(message: string, code = "") {
+    super(message);
+    this.code = code;
+  }
+}
+
+// Один refresh на все параллельные 401: иначе три запроса кабинета ротируют
+// токен одновременно, и второй старый refresh сработает как «reuse».
+let refreshPromise: Promise<Tokens | null> | null = null;
+
+function refreshTokens(): Promise<Tokens | null> {
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    const t = loadTokens();
+    if (!t?.refresh) return null;
+    try {
+      const res = await fetch(API + "/auth/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: t.refresh }),
+      });
+      const data: unknown = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const err = data as { code?: unknown };
+        const code = typeof err.code === "string" ? err.code : "";
+        clearTokens();
+        window.dispatchEvent(
+          new CustomEvent("coffeely:session-expired", {
+            detail: {
+              idle: code === "session_expired",
+              message:
+                code === "session_expired"
+                  ? "Вы давно не заходили — прошло больше месяца. Войдите снова."
+                  : "Сессия истекла — войдите снова.",
+            },
+          }),
+        );
+        return null;
+      }
+      const tokens = (data as { tokens: { access_token: string; refresh_token: string } }).tokens;
+      const fresh = authResponse(tokens);
+      saveTokens(fresh);
+      return fresh;
+    } catch {
+      return null;
+    }
+  })().finally(() => {
+    refreshPromise = null;
   });
+  return refreshPromise;
+}
+
+async function api<T>(path: string, opts: ApiOpts = {}): Promise<T> {
+  // Берём актуальный access из localStorage: после refresh в другой вкладке
+  // или параллельном запросе переданный вызывающим токен уже устарел.
+  const token = opts.token ? (loadTokens()?.access ?? opts.token) : null;
+
+  async function send(access: string | null) {
+    return fetch(API + path, {
+      method: opts.method ?? (opts.body ? "POST" : "GET"),
+      headers: {
+        "Content-Type": "application/json",
+        ...(access ? { Authorization: `Bearer ${access}` } : {}),
+      },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+  }
+
+  let res = await send(token);
+  if (res.status === 401 && token && !path.startsWith("/auth/refresh")) {
+    const fresh = await refreshTokens();
+    if (fresh) {
+      res = await send(fresh.access);
+    }
+  }
+
   const data: unknown = await res.json().catch(() => ({}));
   if (!res.ok) {
+    const err = data as { message?: unknown; code?: unknown };
     let msg = `ошибка ${res.status}`;
-    const err = (data as { error?: { message?: unknown } }).error?.message;
-    if (typeof err === "string") msg = err;
-    else if (err) msg = JSON.stringify(err);
-    throw new Error(msg);
+    if (typeof err.message === "string") msg = err.message;
+    else if (err.message) msg = JSON.stringify(err.message);
+    throw new ApiError(msg, typeof err.code === "string" ? err.code : "");
   }
   return data as T;
 }
@@ -67,6 +138,9 @@ export default function App() {
   if (path.startsWith("/admin")) return <AdminPanel />;
   if (path.startsWith("/owner/register")) return <OwnerRegister />;
   if (path.startsWith("/owner")) return <OwnerCabinet />;
+  if (path.startsWith("/offer-owners")) return <LegalPage kind="offer-owners" fallbackTitle="Публичная оферта для владельцев кофеен" />;
+  if (path.startsWith("/offer")) return <LegalPage kind="offer-guests" fallbackTitle="Публичная оферта для гостей" />;
+  if (path.startsWith("/privacy")) return <LegalPage kind="privacy" fallbackTitle="Политика обработки персональных данных" />;
   if (path.startsWith("/map")) return <MapPage />;
   return <Landing />;
 }
@@ -319,6 +393,7 @@ function Landing() {
             <span className="logo__mark" aria-hidden="true" />
             coffeely
           </span>
+          <LegalLinks />
           <span className="foot__muted">
             © {new Date().getFullYear()} Inceptech ·{" "}
             <a href={`mailto:${CONTACT}`}>{CONTACT}</a>
@@ -329,11 +404,192 @@ function Landing() {
   );
 }
 
+/* ------------------- Юридические документы (публичные) ------------------ */
+
+type LegalDoc = {
+  kind: string;
+  title: string;
+  version: string;
+  published_at: string;
+  content_md: string;
+};
+
+function LegalPage({ kind, fallbackTitle }: { kind: string; fallbackTitle: string }) {
+  const [doc, setDoc] = useState<LegalDoc | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void api<LegalDoc>(`/legal/documents/${kind}`)
+      .then(setDoc)
+      .catch((err) => setError(err instanceof Error ? err.message : "не удалось загрузить документ"));
+  }, [kind]);
+
+  return (
+    <OwnerShell
+      title={doc?.title ?? fallbackTitle}
+      subtitle={doc ? `Редакция ${doc.version} от ${doc.published_at}` : "Загружаем документ…"}
+    >
+      {error && <p className="owner__error">{error}</p>}
+      {doc && (
+        <article className="legal">
+          <MarkdownView md={doc.content_md} />
+        </article>
+      )}
+      <p className="owner__hint">
+        Другие документы: <a href="/offer">оферта для гостей</a> ·{" "}
+        <a href="/offer-owners">оферта для кофеен</a> ·{" "}
+        <a href="/privacy">политика обработки данных</a>
+      </p>
+    </OwnerShell>
+  );
+}
+
+function LegalLinks() {
+  return (
+    <span className="foot__muted foot__legal">
+      <a href="/offer">Оферта</a> · <a href="/offer-owners">Для кофеен</a> ·{" "}
+      <a href="/privacy">Политика ПД</a>
+    </span>
+  );
+}
+
+// Небольшой Markdown-рендерер без внешних зависимостей: документы используют
+// заголовки, списки, таблицы, жирный шрифт и ссылки — этого достаточно.
+function MarkdownView({ md }: { md: string }) {
+  const lines = md.split(/\r?\n/);
+  const blocks: ReactNode[] = [];
+  let i = 0;
+  let key = 0;
+
+  const isBlockStart = (s: string) =>
+    /^(#{1,6}\s|\-\s|\|\s*|---+\s*$)/.test(s.trim());
+
+  while (i < lines.length) {
+    const raw = lines[i];
+    const line = raw.trim();
+    if (!line) {
+      i++;
+      continue;
+    }
+
+    if (/^---+$/.test(line)) {
+      blocks.push(<hr key={key++} />);
+      i++;
+      continue;
+    }
+
+    const heading = raw.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) {
+      const content = inlineFormat(heading[2]);
+      const level = heading[1].length;
+      if (level === 1) blocks.push(<h1 key={key++}>{content}</h1>);
+      else if (level === 2) blocks.push(<h2 key={key++}>{content}</h2>);
+      else if (level === 3) blocks.push(<h3 key={key++}>{content}</h3>);
+      else if (level === 4) blocks.push(<h4 key={key++}>{content}</h4>);
+      else blocks.push(<h5 key={key++}>{content}</h5>);
+      i++;
+      continue;
+    }
+
+    if (line.startsWith("- ")) {
+      const items: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith("- ")) {
+        items.push(lines[i].trim().slice(2));
+        i++;
+      }
+      blocks.push(
+        <ul key={key++}>
+          {items.map((item, n) => (
+            <li key={n}>{inlineFormat(item)}</li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+
+    if (line.startsWith("|")) {
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) {
+        const cells = lines[i]
+          .trim()
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map((c) => c.trim());
+        // Разделитель шапки таблицы: |---|---|
+        if (!cells.every((c) => /^:?-{2,}:?$/.test(c))) rows.push(cells);
+        i++;
+      }
+      if (rows.length > 0) {
+        const [head, ...body] = rows;
+        blocks.push(
+          <div className="legal__table" key={key++}>
+            <table>
+              <thead>
+                <tr>
+                  {head.map((cell, n) => (
+                    <th key={n}>{inlineFormat(cell)}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {body.map((row, r) => (
+                  <tr key={r}>
+                    {row.map((cell, c) => (
+                      <td key={c}>{inlineFormat(cell)}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>,
+        );
+      }
+      continue;
+    }
+
+    // Абзац до пустой строки или следующего блока.
+    const paragraph: string[] = [];
+    while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i]) && !lines[i].trim().startsWith("|")) {
+      paragraph.push(lines[i].trim());
+      i++;
+    }
+    if (paragraph.length === 0) {
+      // Страховка от зацикливания на нераспознанной строке.
+      paragraph.push(line);
+      i++;
+    }
+    blocks.push(<p key={key++}>{inlineFormat(paragraph.join(" "))}</p>);
+  }
+
+  return <div className="legal__text">{blocks}</div>;
+}
+
+function inlineFormat(text: string): ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g);
+  return parts.map((part, index) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={index}>{part.slice(2, -2)}</strong>;
+    }
+    const link = part.match(/^\[([^\]]+)]\(([^)]+)\)$/);
+    if (link) {
+      const external = /^https?:\/\//.test(link[2]);
+      return (
+        <a key={index} href={link[2]} target={external ? "_blank" : undefined} rel="noreferrer">
+          {link[1]}
+        </a>
+      );
+    }
+    return part;
+  });
+}
+
 /* --------------------- Регистрация владельца ---------------------------- */
 
 function OwnerRegister() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [agreed, setAgreed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -343,6 +599,10 @@ function OwnerRegister() {
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (!agreed) {
+      setError("Примите оферту и политику обработки данных.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -350,7 +610,10 @@ function OwnerRegister() {
         "/owners/register",
         { body: { email: email.trim(), password } },
       );
-      saveTokens(authResponse(data.tokens));
+      const fresh = authResponse(data.tokens);
+      saveTokens(fresh);
+      // Чекбокс уже проставлен — фиксируем акцепт текущих редакций.
+      await api("/legal/acceptance", { body: {}, token: fresh.access }).catch(() => undefined);
       window.location.href = "/owner";
     } catch (err) {
       setError(err instanceof Error ? err.message : "ошибка сети");
@@ -382,7 +645,19 @@ function OwnerRegister() {
           />
         </label>
         {error && <p className="owner__error">{error}</p>}
-        <button className="button button--wide" disabled={busy}>
+        <label className="field field--check">
+          <input
+            type="checkbox"
+            checked={agreed}
+            onChange={(e) => setAgreed(e.target.checked)}
+            required
+          />
+          <span>
+            Принимаю <a href="/offer-owners" target="_blank" rel="noreferrer">оферту для кофеен</a>{" "}
+            и <a href="/privacy" target="_blank" rel="noreferrer">политику обработки данных</a>
+          </span>
+        </label>
+        <button className="button button--wide" disabled={busy || !agreed}>
           {busy ? "Создаём…" : "Создать кабинет"}
         </button>
       </form>
@@ -455,6 +730,19 @@ const TARIFFS = [
   },
 ];
 
+type LegalPendingDoc = {
+  kind: string;
+  title: string;
+  version: string;
+  published_at: string;
+};
+
+function legalHref(kind: string): string {
+  if (kind === "offer-owners") return "/offer-owners";
+  if (kind === "privacy") return "/privacy";
+  return "/offer";
+}
+
 function OwnerCabinet() {
   const [state, setState] = useState<"loading" | "login" | "ready">("loading");
   const [points, setPoints] = useState<Point[]>([]);
@@ -463,6 +751,10 @@ function OwnerCabinet() {
   const [cancelEnabled, setCancelEnabled] = useState(false);
   const [profileOk, setProfileOk] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [legalPending, setLegalPending] = useState<LegalPendingDoc[]>([]);
+  const [legalBusy, setLegalBusy] = useState(false);
+  const [legalError, setLegalError] = useState<string | null>(null);
 
   async function refreshData(token: string) {
     const [p, b, profile] = await Promise.all([
@@ -481,6 +773,47 @@ function OwnerCabinet() {
     }
   }
 
+  async function loadLegal(token: string) {
+    try {
+      const status = await api<{ pending: LegalPendingDoc[] }>("/legal/acceptance", { token });
+      setLegalPending(status.pending ?? []);
+    } catch {
+      // Проверка документов не должна ронять кабинет: если API недоступно,
+      // владелец продолжает работать, а запрос повторится при следующем входе.
+    }
+  }
+
+  async function acceptLegal() {
+    const t = loadTokens();
+    if (!t || legalPending.length === 0) return;
+    setLegalBusy(true);
+    setLegalError(null);
+    try {
+      const status = await api<{ pending: LegalPendingDoc[] }>("/legal/acceptance", {
+        method: "POST",
+        body: { documents: legalPending.map((d) => ({ kind: d.kind, version: d.version })) },
+        token: t.access,
+      });
+      setLegalPending(status.pending ?? []);
+    } catch (err) {
+      setLegalError(err instanceof Error ? err.message : "не удалось сохранить согласие");
+    } finally {
+      setLegalBusy(false);
+    }
+  }
+
+  // ApiClient сайта сам обновляет access по refresh; если сессия просрочена,
+  // он шлёт событие — возвращаем владельца на вход с объяснением.
+  useEffect(() => {
+    const onExpired = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail;
+      setAuthNotice(detail?.message ?? "Сессия истекла — войдите снова.");
+      setState("login");
+    };
+    window.addEventListener("coffeely:session-expired", onExpired);
+    return () => window.removeEventListener("coffeely:session-expired", onExpired);
+  }, []);
+
   useEffect(() => {
     void (async () => {
       const t = loadTokens();
@@ -491,22 +824,13 @@ function OwnerCabinet() {
       try {
         const me = await api<User>("/auth/me", { token: t.access });
         if (me.role !== "owner") throw new Error("не владелец");
-        await refreshData(t.access);
+        const fresh = loadTokens() ?? t;
+        await refreshData(fresh.access);
+        await loadLegal(fresh.access);
         setState("ready");
       } catch {
-        try {
-          const data = await api<{ tokens: { access_token: string; refresh_token: string } }>(
-            "/auth/refresh",
-            { body: { refresh_token: t.refresh } },
-          );
-          const fresh = authResponse(data.tokens);
-          saveTokens(fresh);
-          await refreshData(fresh.access);
-          setState("ready");
-        } catch {
-          clearTokens();
-          setState("login");
-        }
+        clearTokens();
+        setState("login");
       }
     })();
   }, []);
@@ -515,13 +839,47 @@ function OwnerCabinet() {
     return <OwnerShell title="Личный кабинет" subtitle="Загружаем…"><p className="owner__hint">…</p></OwnerShell>;
   }
   if (state === "login") {
-    return <OwnerLogin onDone={async () => {
+    return <OwnerLogin notice={authNotice} onDone={async () => {
       const t = loadTokens();
       if (t) {
         await refreshData(t.access);
+        await loadLegal(t.access);
       }
+      setAuthNotice(null);
       setState("ready");
     }} />;
+  }
+
+  // Новая редакция документа блокирует кабинет до явного акцепта — тем же
+  // механизмом, что и в приложении у гостя.
+  if (legalPending.length > 0) {
+    return (
+      <OwnerShell
+        title="Обновились документы"
+        subtitle="Примите актуальные редакции, чтобы продолжить работу в кабинете."
+        onLogout={() => {
+          clearTokens();
+          window.location.href = "/";
+        }}
+      >
+        <section className="owner__block owner__legal-gate">
+          <ul>
+            {legalPending.map((d) => (
+              <li key={d.kind}>
+                <a href={legalHref(d.kind)} target="_blank" rel="noreferrer">
+                  {d.title}
+                </a>{" "}
+                — редакция {d.version} от {d.published_at}
+              </li>
+            ))}
+          </ul>
+          {legalError && <p className="owner__error">{legalError}</p>}
+          <button className="button" onClick={() => void acceptLegal()} disabled={legalBusy}>
+            {legalBusy ? "Сохраняем…" : "Принимаю и продолжаю"}
+          </button>
+        </section>
+      </OwnerShell>
+    );
   }
 
   return (
@@ -707,7 +1065,7 @@ function BrandForm({
   );
 }
 
-function OwnerLogin({ onDone }: { onDone: () => void | Promise<void> }) {
+function OwnerLogin({ onDone, notice }: { onDone: () => void | Promise<void>; notice?: string | null }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -733,6 +1091,7 @@ function OwnerLogin({ onDone }: { onDone: () => void | Promise<void> }) {
 
   return (
     <OwnerShell title="Вход в кабинет" subtitle="Для владельцев кофейен. Регистрация — бесплатна.">
+      {notice && <p className="owner__notice">{notice}</p>}
       <form className="owner__form" onSubmit={submit}>
         <label className="field">
           <span>Email</span>
@@ -1265,8 +1624,8 @@ function PointRow({
 
   return (
     <div className="list__row list__row--stack">
-      <div className="owner__row owner__row--between">
-        <div>
+      <div className="owner__point-head">
+        <div className="owner__point-main">
           <strong>{point.title}</strong>
           {point.address ? <span className="badge"> · {point.address}</span> : null}
           {point.lat == null || point.lng == null ? (
@@ -1277,14 +1636,7 @@ function PointRow({
           {status === "rejected" ? <span className="badge badge--rejected"> · отклонена</span> : null}
           {status === "approved" ? <span className="badge badge--approved"> · подтверждена</span> : null}
         </div>
-        <div className="owner__row owner__row--tight">
-          <span className="badge">
-            {workHoursLabel(cap.work_start, cap.work_end)}
-            {(cap.breaks?.length ?? 0) > 0
-              ? ` · перерывы ${cap.breaks!.map((b) => `${b.start}–${b.end}`).join(", ")}`
-              : ""}
-            {` · бариста берёт заказ за ${cap.accept_eta_minutes ?? 5} мин`}
-          </span>
+        <div className="owner__point-actions">
           <button
             type="button"
             className="button button--ghost"
@@ -1309,6 +1661,13 @@ function PointRow({
           </button>
         </div>
       </div>
+      <p className="owner__point-meta badge">
+        {workHoursLabel(cap.work_start, cap.work_end)}
+        {(cap.breaks?.length ?? 0) > 0
+          ? ` · перерывы ${cap.breaks!.map((b) => `${b.start}–${b.end}`).join(", ")}`
+          : ""}
+        {` · бариста берёт заказ за ${cap.accept_eta_minutes ?? 5} мин`}
+      </p>
       {status === "pending" && (
         <p className="owner__hint owner__hint--tight">
           Проверяем адрес и пин на карте — обычно 1–2 дня. После подтверждения
@@ -2157,6 +2516,7 @@ function OwnerShell({
       </main>
       <footer className="foot">
         <div className="foot__inner">
+          <LegalLinks />
           <span className="foot__muted">
             © {new Date().getFullYear()} Inceptech ·{" "}
             <a href={`mailto:${CONTACT}`}>{CONTACT}</a>

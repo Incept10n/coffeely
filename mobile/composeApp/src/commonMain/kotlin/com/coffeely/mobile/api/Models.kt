@@ -196,6 +196,39 @@ data class LogoutRequest(val refresh_token: String)
 @Serializable
 data class ProvidersResponse(val yandex: Boolean = false)
 
+// --- юридические документы ---
+
+@Serializable
+data class LegalDocumentDto(
+    val kind: String,
+    val title: String = "",
+    val version: String = "",
+    val published_at: String = "",
+    val applies_to: List<String> = emptyList(),
+    val content_md: String = "",
+)
+
+@Serializable
+data class LegalDocRef(val kind: String, val version: String)
+
+@Serializable
+data class AcceptLegalRequest(val documents: List<LegalDocRef> = emptyList())
+
+@Serializable
+data class LegalAcceptedDto(
+    val kind: String = "",
+    val version: String = "",
+    val accepted_at: String = "",
+)
+
+@Serializable
+data class LegalStatusDto(
+    val role: String = "",
+    val documents: List<LegalDocumentDto> = emptyList(),
+    val pending: List<LegalDocumentDto> = emptyList(),
+    val accepted: List<LegalAcceptedDto> = emptyList(),
+)
+
 // Ответ GET /app/version: что сервер думает про эту сборку приложения.
 // update_required — версия ниже минимально допустимой: войти нельзя, только
 // обновиться. update_available — есть новее, но обновиться можно и потом.

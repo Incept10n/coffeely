@@ -252,7 +252,10 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (User, Token
 		return User{}, TokenPair{}, ErrRefreshReuse
 	}
 	if time.Now().After(row.ExpiresAt) {
-		return User{}, TokenPair{}, ErrRefreshInvalid
+		// Срок refresh-токена = 30 дней с последнего обновления. Пока гость
+		// заходит в приложение, каждый refresh продлевает сессию; после месяца
+		// простоя — выход с понятным текстом.
+		return User{}, TokenPair{}, ErrSessionExpired
 	}
 
 	user, err := s.userByID(ctx, row.UserID)

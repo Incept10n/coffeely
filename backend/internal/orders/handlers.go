@@ -148,6 +148,25 @@ func (h *Handlers) ByID(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, order)
 }
 
+// POST /orders/{id}/cancel — гость отменяет заказ до перевода в производство
+// (статус paid). После «в работе» возвращаем 409: отмена только через кофейню.
+func (h *Handlers) CancelByClient(w http.ResponseWriter, r *http.Request) {
+	session, ok := auth.FromContext(r.Context())
+	if !ok || session.Role != "client" {
+		httpx.WriteError(w, httpx.ErrForbidden)
+		return
+	}
+	updated, err := h.store.CancelByClient(r.Context(), r.PathValue("id"), session.UserID, time.Now())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	event := json.RawMessage(jsonRaw(map[string]any{"type": "order_status", "order": updated}))
+	h.hub.Publish(updated.PointID, event)
+	h.hub.Publish(UserChannel(updated.ClientID), event)
+	httpx.WriteJSON(w, http.StatusOK, updated)
+}
+
 // --- бариста (KDS) ---
 
 // QueueResponse — очередь с вычисленной срочностью (ядро AIK-11).

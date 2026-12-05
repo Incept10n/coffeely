@@ -14,6 +14,7 @@ import (
 	"github.com/Incept10n/coffeely/backend/internal/config"
 	"github.com/Incept10n/coffeely/backend/internal/email"
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
+	"github.com/Incept10n/coffeely/backend/internal/legal"
 	"github.com/Incept10n/coffeely/backend/internal/orders"
 	"github.com/Incept10n/coffeely/backend/internal/points"
 	"github.com/Incept10n/coffeely/backend/internal/securebox"
@@ -127,6 +128,7 @@ func NewWithMailer(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender
 	mux.Handle("POST /orders", authenticate(http.HandlerFunc(ordersHandlers.Create)))
 	mux.Handle("GET /orders", authenticate(http.HandlerFunc(ordersHandlers.List)))
 	mux.Handle("GET /orders/{id}", authenticate(http.HandlerFunc(ordersHandlers.ByID)))
+	mux.Handle("POST /orders/{id}/cancel", authenticate(http.HandlerFunc(ordersHandlers.CancelByClient)))
 	mux.Handle("GET /barista/queue", authenticate(http.HandlerFunc(ordersHandlers.Queue)))
 	mux.Handle("POST /barista/orders/{id}/status", authenticate(http.HandlerFunc(ordersHandlers.SetStatus)))
 	mux.Handle("GET /barista/metrics", authenticate(http.HandlerFunc(ordersHandlers.Metrics)))
@@ -136,6 +138,15 @@ func NewWithMailer(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender
 	pointsHandlers := points.NewHandlers(pointsStore)
 	mux.Handle("GET /points", authenticate(http.HandlerFunc(pointsHandlers.List)))
 	mux.Handle("GET /points/{id}/menu", authenticate(http.HandlerFunc(pointsHandlers.Menu)))
+
+	// Юридические документы: публичные тексты (сайт и приложение) + акцепт
+	// версий авторизованным пользователем. Новая редакция → pending →
+	// блокирующий запрос в интерфейсе до подтверждения.
+	legalHandlers := legal.NewHandlers(legal.NewStore(pool))
+	mux.HandleFunc("GET /legal/documents", legalHandlers.Documents)
+	mux.HandleFunc("GET /legal/documents/{kind}", legalHandlers.Document)
+	mux.Handle("GET /legal/acceptance", authenticate(http.HandlerFunc(legalHandlers.AcceptanceStatus)))
+	mux.Handle("POST /legal/acceptance", authenticate(http.HandlerFunc(legalHandlers.Accept)))
 
 	return httpx.LogRequests(mux)
 }

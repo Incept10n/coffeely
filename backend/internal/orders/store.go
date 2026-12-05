@@ -31,6 +31,9 @@ var (
 	ErrCancelReasonRequired = httpx.NewError(400, "cancel_reason_required", "укажите, почему вы отменяете заказ")
 	ErrCancelReasonTooLong  = httpx.NewError(400, "cancel_reason_too_long", "причина отмены слишком длинная (максимум 500 символов)")
 	ErrCancelDisabled       = httpx.NewError(409, "cancel_disabled", "отмена заказов выключена в настройках кофейни")
+	// Гость может передумать, пока заказ не передан в производство. После
+	// «В работе» отмена — только через кофейню (иначе уже потрачены продукты).
+	ErrCancelTooLate = httpx.NewError(409, "cancel_too_late", "заказ уже готовится — отменить можно только через кофейню")
 )
 
 // PickupWindow — сколько готовый заказ ждёт гостя. После этого кофейня вправе
@@ -456,6 +459,53 @@ func (s *Store) CancelEnabled(ctx context.Context, pointID string) (bool, error)
 		return false, fmt.Errorf("orders: cancel enabled: %w", err)
 	}
 	return enabled, nil
+}
+
+// CancelByClient отменяет заказ самим гостем, пока его не перевели в
+// производство. Это не «кнопка на всякий случай», а право гостя передумать:
+// после начала приготовления продукты уже потрачены, поэтому отмена — через
+// кофейню. Причина фиксируется в журнале и видна баристе.
+func (s *Store) CancelByClient(ctx context.Context, orderID, clientID string, now time.Time) (Order, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Order{}, fmt.Errorf("orders: cancel tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var current, ownerID string
+	err = tx.QueryRow(ctx,
+		`SELECT status, client_id FROM orders WHERE id = $1 FOR UPDATE`, orderID,
+	).Scan(&current, &ownerID)
+	if err == pgx.ErrNoRows {
+		return Order{}, ErrOrderNotFound
+	}
+	if err != nil {
+		return Order{}, fmt.Errorf("orders: cancel load: %w", err)
+	}
+	if ownerID != clientID {
+		return Order{}, ErrForbiddenOrder
+	}
+	if current != StatusPaid && current != StatusCreated {
+		return Order{}, ErrCancelTooLate
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE orders
+		SET status = $2::order_status, cancel_reason = $3
+		WHERE id = $1`, orderID, StatusCancelled, "Отменён гостем",
+	); err != nil {
+		return Order{}, fmt.Errorf("orders: cancel update: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO order_events (order_id, event, at, actor_id) VALUES ($1, $2, $3, $4)`,
+		orderID, StatusCancelled, now, clientID,
+	); err != nil {
+		return Order{}, fmt.Errorf("orders: cancel event: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Order{}, fmt.Errorf("orders: cancel commit: %w", err)
+	}
+	return s.ByID(ctx, orderID)
 }
 
 // Transition меняет статус с валидацией перехода и пишет событие. Промах
