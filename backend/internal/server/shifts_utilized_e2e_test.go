@@ -185,6 +185,74 @@ func TestBaristaShiftsE2E(t *testing.T) {
 	}
 }
 
+// Новый бариста создаётся без фиксированной точки: доступ появляется только
+// после смены в графике.
+func TestBaristaWithoutPointE2E(t *testing.T) {
+	e := newTestEnv(t)
+	e.srv = httptest.NewServer(e.handler)
+	t.Cleanup(e.srv.Close)
+	ctx := context.Background()
+
+	var ownerID string
+	if err := e.pool.QueryRow(ctx,
+		`INSERT INTO users (email, role, password_hash)
+		 VALUES ($1, 'owner', $2) RETURNING id`,
+		uniqueEmail(), "$argon2id$v=19$m=65536,t=3,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+	).Scan(&ownerID); err != nil {
+		t.Fatalf("seed owner: %v", err)
+	}
+	ownerAccess, err := auth.IssueAccessToken(e.cfg, ownerID, "owner", "owner-nopoint@test.coffeely")
+	if err != nil {
+		t.Fatalf("owner token: %v", err)
+	}
+	pointID, _ := seedOwnedPoint(t, e, ownerID, "Точка для смены")
+
+	bEmail := uniqueEmail()
+	status, resp := e.doJSON(t, "POST", "/admin/baristas", ownerAccess, map[string]string{
+		"email": bEmail, "password": "supersecret2",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create barista without point: %d %v", status, resp)
+	}
+	if pid, _ := resp["point_id"].(string); pid != "" {
+		t.Fatalf("у нового баристы не должно быть фиксированной точки: %v", resp)
+	}
+	baristaID := resp["id"].(string)
+
+	status, resp = e.doJSON(t, "POST", "/auth/login", "", map[string]string{"email": bEmail, "password": "supersecret2"})
+	if status != http.StatusOK {
+		t.Fatalf("login barista: %d %v", status, resp)
+	}
+	baristaAccess, _ := tokensFrom(t, resp)
+
+	status, resp = e.doJSON(t, "GET", "/barista/points", baristaAccess, nil)
+	if status != http.StatusOK || len(resp["points"].([]any)) != 0 {
+		t.Fatalf("без смен точек быть не должно: %d %v", status, resp)
+	}
+	status, resp = e.doJSON(t, "GET", "/barista/queue", baristaAccess, nil)
+	if status != http.StatusConflict || resp["code"] != "no_shift" {
+		t.Fatalf("queue без смены: ждём 409 no_shift, получили %d %v", status, resp)
+	}
+
+	moscow, _ := time.LoadLocation("Europe/Moscow")
+	today := time.Now().In(moscow).Format("2006-01-02")
+	status, resp = e.doJSON(t, "POST", "/admin/baristas/"+baristaID+"/shifts", ownerAccess, map[string]string{
+		"point_id": pointID, "work_date": today, "starts_at": "00:00", "ends_at": "24:00",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create shift: %d %v", status, resp)
+	}
+
+	status, resp = e.doJSON(t, "GET", "/barista/points", baristaAccess, nil)
+	if status != http.StatusOK || len(resp["points"].([]any)) != 1 {
+		t.Fatalf("после смены должна появиться точка: %d %v", status, resp)
+	}
+	status, resp = e.doJSON(t, "GET", "/barista/queue?point_id="+pointID, baristaAccess, nil)
+	if status != http.StatusOK {
+		t.Fatalf("queue после смены: %d %v", status, resp)
+	}
+}
+
 // Готовый заказ после окна выдачи утилизируется без причины; гость видит
 // статус «утилизирован», архив KDS его содержит.
 func TestUtilizedOrderE2E(t *testing.T) {

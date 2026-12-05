@@ -599,18 +599,23 @@ func (h *Handlers) CreateBarista(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
-	if req.Email == "" || len(req.Password) < 8 || req.PointID == "" {
+	if req.Email == "" || len(req.Password) < 8 {
 		httpx.WriteError(w, httpx.ErrBadRequest)
 		return
 	}
-	owned, err := h.store.PointOwnedBy(r.Context(), session.UserID, req.PointID)
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	if !owned {
-		httpx.WriteError(w, ErrForeignPoint)
-		return
+	// point_id необязателен: точки задаются графиком смен. Если старый
+	// клиент всё же прислал точку, проверяем владение и создаём запасную
+	// привязку barista_points.
+	if req.PointID != "" {
+		owned, err := h.store.PointOwnedBy(r.Context(), session.UserID, req.PointID)
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		if !owned {
+			httpx.WriteError(w, ErrForeignPoint)
+			return
+		}
 	}
 
 	hash, err := auth.HashPassword(req.Password)
@@ -623,7 +628,7 @@ func (h *Handlers) CreateBarista(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	barista, err := h.store.CreateBarista(r.Context(), req.Email, hash, enc, req.PointID)
+	barista, err := h.store.CreateBarista(r.Context(), session.UserID, req.Email, hash, enc, req.PointID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

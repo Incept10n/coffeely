@@ -698,14 +698,16 @@ type Point = {
 type Barista = {
   id: string;
   email: string;
-  point_id: string;
-  point_title: string;
   created_at: string;
   password?: string;
+  // Оставлены для старых аккаунтов: новых бариста создаём без фиксированной
+  // точки, точки задаются графиком смен.
+  point_id?: string;
+  point_title?: string;
 };
 
 // Смена графика: какой день, точка и локальные часы. Бариста может работать
-// на разных точках в разные дни, поэтому привязка к точке — только основная.
+// на разных точках в разные дни — точки задаются только сменами.
 type Shift = {
   id: string;
   barista_id?: string;
@@ -986,9 +988,9 @@ function OwnerCabinet() {
       <section className="owner__block">
         <h3>Бариста</h3>
         <p className="owner__hint owner__hint--tight">
-          Один бариста может работать на разных точках: откройте «График» и
-          расставьте смены по дням. Если на точке нет смены, точка закрыта для
-          гостей.
+          Фиксированной точки у аккаунта нет: один бариста может работать на
+          разных точках. Откройте «График» и расставьте смены по дням. Если на
+          точке нет смены, точка закрыта для гостей.
         </p>
         {baristas.length === 0 && <p className="owner__hint">Рабочих аккаунтов пока нет.</p>}
         <div className="list">
@@ -2288,7 +2290,6 @@ function BaristaRow({
       <div className="owner__row owner__row--between">
         <div>
           <strong>{barista.email}</strong>
-          <span className="badge"> · основная точка: {barista.point_title}</span>
         </div>
         <div className="owner__row owner__row--tight">
           <span className="badge">
@@ -2316,7 +2317,6 @@ function BaristaRow({
       {editing && (
         <EditBaristaForm
           barista={barista}
-          points={points}
           onSaved={async () => {
             setEditing(false);
             await onChanged("Аккаунт баристы обновлён.");
@@ -2575,16 +2575,13 @@ function BaristaSchedule({
 
 function EditBaristaForm({
   barista,
-  points,
   onSaved,
 }: {
   barista: Barista;
-  points: Point[];
   onSaved: () => void | Promise<void>;
 }) {
   const [email, setEmail] = useState(barista.email);
   const [password, setPassword] = useState(barista.password ?? "");
-  const [pointId, setPointId] = useState(barista.point_id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -2597,10 +2594,7 @@ function EditBaristaForm({
     setBusy(true);
     setError(null);
     try {
-      const body: { email: string; point_id: string; password?: string } = {
-        email: email.trim(),
-        point_id: pointId,
-      };
+      const body: { email: string; password?: string } = { email: email.trim() };
       if (password !== "") body.password = password;
       await api<Barista>(`/admin/baristas/${barista.id}`, {
         method: "PATCH",
@@ -2632,17 +2626,10 @@ function EditBaristaForm({
             autoComplete="off"
           />
         </label>
-        <label className="field">
-          <span>Основная точка (если на день нет смены в графике)</span>
-          <select value={pointId} onChange={(e) => setPointId(e.target.value)}>
-            {points.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title}
-              </option>
-            ))}
-          </select>
-        </label>
       </div>
+      <p className="owner__hint owner__hint--tight">
+        Точки не привязываются к аккаунту — откройте «График» и расставьте смены.
+      </p>
       {error && <p className="owner__error">{error}</p>}
       <button className="button" disabled={busy}>
         {busy ? "Сохраняем…" : "Сохранить баристу"}
@@ -2686,15 +2673,10 @@ function AddBaristaForm({
   points: Point[];
   onCreated: () => void | Promise<void>;
 }) {
-  const [pointId, setPointId] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!pointId && points.length > 0) setPointId(points[0].id);
-  }, [points, pointId]);
 
   function randomPassword() {
     const alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -2710,7 +2692,7 @@ function AddBaristaForm({
     try {
       await api<Barista>("/admin/baristas", {
         token: loadTokens()?.access,
-        body: { email: email.trim(), password, point_id: pointId },
+        body: { email: email.trim(), password },
       });
       setEmail("");
       setPassword("");
@@ -2723,21 +2705,15 @@ function AddBaristaForm({
   }
 
   if (points.length === 0) {
-    return <p className="owner__hint">Сначала создайте точку — бариста привязывается к точке.</p>;
+    return (
+      <p className="owner__hint">
+        Сначала создайте точку — в графике смен нужно выбрать, где работает бариста.
+      </p>
+    );
   }
   return (
     <form className="owner__form" onSubmit={submit}>
       <div className="owner__grid">
-        <label className="field">
-          <span>Основная точка (график задаётся после создания)</span>
-          <select value={pointId} onChange={(e) => setPointId(e.target.value)}>
-            {points.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title}
-              </option>
-            ))}
-          </select>
-        </label>
         <label className="field">
           <span>Email бариста</span>
           <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -2747,11 +2723,15 @@ function AddBaristaForm({
           <input required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
         </label>
       </div>
+      <p className="owner__hint owner__hint--tight">
+        Точки задаются графиком: создайте аккаунт, затем откройте «График» и
+        расставьте смены.
+      </p>
       <div className="owner__row">
         <button type="button" className="button button--ghost" onClick={randomPassword}>
           Сгенерировать пароль
         </button>
-        <button className="button" disabled={busy || !pointId}>
+        <button className="button" disabled={busy}>
           {busy ? "Создаём…" : "Создать баристу"}
         </button>
       </div>

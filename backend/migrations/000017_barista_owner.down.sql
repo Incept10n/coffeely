@@ -1,0 +1,4 @@
+BEGIN;
+DROP INDEX IF EXISTS users_owner_idx;
+ALTER TABLE users DROP COLUMN IF EXISTS owner_id;
+COMMIT;

@@ -603,7 +603,11 @@ func (s *Store) points(ctx context.Context, from time.Time, days int) ([]Point, 
 		       coalesce(a.active_orders, 0), coalesce(a.overdue_now, 0),
 		       a.last_order_at,
 		       coalesce(d.on_time, 0), coalesce(d.missed, 0),
-		       (SELECT count(*) FROM barista_points bp WHERE bp.point_id = p.id)
+		       (SELECT count(DISTINCT x.uid) FROM (
+		           SELECT bp.user_id AS uid FROM barista_points bp WHERE bp.point_id = p.id
+		           UNION
+		           SELECT s.barista_id FROM barista_shifts s WHERE s.point_id = p.id
+		       ) x)
 		FROM points p
 		LEFT JOIN users u ON u.id = p.owner_id
 		LEFT JOIN agg a ON a.id = p.id
@@ -643,8 +647,13 @@ func (s *Store) owners(ctx context.Context, from time.Time) ([]Owner, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT u.email, u.created_at::text,
 		       (SELECT count(*) FROM points p WHERE p.owner_id = u.id),
-		       (SELECT count(*) FROM barista_points bp
-		          JOIN points p ON p.id = bp.point_id WHERE p.owner_id = u.id),
+		       (SELECT count(*) FROM users b
+		          WHERE b.role = 'barista'
+		            AND (b.owner_id = u.id OR EXISTS (
+		                SELECT 1 FROM barista_points bp
+		                JOIN points p ON p.id = bp.point_id
+		                WHERE bp.user_id = b.id AND p.owner_id = u.id
+		            ))),
 		       coalesce((SELECT count(*) FROM orders o
 		          JOIN points p ON p.id = o.point_id
 		          WHERE p.owner_id = u.id AND o.created_at >= $1), 0),
@@ -713,8 +722,7 @@ func (s *Store) baristas(ctx context.Context, from time.Time) ([]Barista, error)
 		FROM order_events ev
 		JOIN orders o ON o.id = ev.order_id
 		JOIN users u ON u.id = ev.actor_id
-		LEFT JOIN barista_points bp ON bp.user_id = u.id
-		LEFT JOIN points p ON p.id = bp.point_id
+		LEFT JOIN points p ON p.id = o.point_id
 		WHERE ev.event = 'given_out' AND ev.at >= $1
 		GROUP BY u.email, p.title
 		ORDER BY 3 DESC, 1
@@ -744,8 +752,15 @@ func (s *Store) activation(ctx context.Context) (Activation, error) {
 		 (SELECT count(*) FROM users u WHERE u.role = 'owner'
 		    AND NOT EXISTS (SELECT 1 FROM points p WHERE p.owner_id = u.id)),
 		 (SELECT count(*) FROM users u WHERE u.role = 'owner'
-		    AND NOT EXISTS (SELECT 1 FROM barista_points bp
-		                      JOIN points p ON p.id = bp.point_id WHERE p.owner_id = u.id)),
+		    AND NOT EXISTS (
+		        SELECT 1 FROM users b
+		        WHERE b.role = 'barista'
+		          AND (b.owner_id = u.id OR EXISTS (
+		              SELECT 1 FROM barista_points bp
+		              JOIN points p ON p.id = bp.point_id
+		              WHERE bp.user_id = b.id AND p.owner_id = u.id
+		          ))
+		    )),
 		 (SELECT count(*) FROM points p
 		    WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.point_id = p.id))`,
 	).Scan(&a.ClientsNoOrders, &a.OwnersNoPoints, &a.OwnersNoBaristas, &a.PointsNoOrders)

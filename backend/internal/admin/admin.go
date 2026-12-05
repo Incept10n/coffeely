@@ -391,9 +391,11 @@ func (s *Store) PointOwnedBy(ctx context.Context, ownerID, pointID string) (bool
 	return ok, err
 }
 
-// CreateBarista — рабочий аккаунт баристы + привязка к точке владельца (tx).
+// CreateBarista — рабочий аккаунт баристы, принадлежащий владельцу (tx).
+// pointID необязателен: точки задаются графиком смен. Если он передан (старый
+// API/тесты), дополнительно создаётся barista_points — запасная привязка.
 // passwordEnc — обратимая копия пароля для показа владельцу в кабинете.
-func (s *Store) CreateBarista(ctx context.Context, email, passwordHash string, passwordEnc []byte, pointID string) (Barista, error) {
+func (s *Store) CreateBarista(ctx context.Context, ownerID, email, passwordHash string, passwordEnc []byte, pointID string) (Barista, error) {
 	var b Barista
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -402,10 +404,10 @@ func (s *Store) CreateBarista(ctx context.Context, email, passwordHash string, p
 	defer tx.Rollback(ctx)
 
 	err = tx.QueryRow(ctx, `
-		INSERT INTO users (email, role, password_hash, password_enc, email_verified_at)
-		VALUES ($1, 'barista', $2, $3, now())
-		RETURNING id`, email, passwordHash, passwordEnc,
-	).Scan(&b.ID)
+		INSERT INTO users (email, role, password_hash, password_enc, email_verified_at, owner_id)
+		VALUES ($1, 'barista', $2, $3, now(), $4)
+		RETURNING id, created_at::text`, email, passwordHash, passwordEnc, ownerID,
+	).Scan(&b.ID, &b.CreatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return b, ErrEmailTaken
@@ -413,30 +415,28 @@ func (s *Store) CreateBarista(ctx context.Context, email, passwordHash string, p
 		return b, fmt.Errorf("admin: barista insert: %w", err)
 	}
 
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO barista_points (user_id, point_id) VALUES ($1, $2)`,
-		b.ID, pointID,
-	); err != nil {
-		return b, fmt.Errorf("admin: barista bind: %w", err)
-	}
-	if err := tx.QueryRow(ctx,
-		`SELECT title FROM points WHERE id = $1`, pointID,
-	).Scan(&b.PointTitle); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return b, ErrForeignPoint
+	b.Email = email
+	if pointID != "" {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO barista_points (user_id, point_id) VALUES ($1, $2)`,
+			b.ID, pointID,
+		); err != nil {
+			return b, fmt.Errorf("admin: barista bind: %w", err)
 		}
-		return b, fmt.Errorf("admin: barista point: %w", err)
-	}
-	if err := tx.QueryRow(ctx,
-		`SELECT created_at::text FROM barista_points WHERE user_id = $1`, b.ID,
-	).Scan(&b.CreatedAt); err != nil {
-		return b, fmt.Errorf("admin: barista created: %w", err)
+		if err := tx.QueryRow(ctx,
+			`SELECT title FROM points WHERE id = $1`, pointID,
+		).Scan(&b.PointTitle); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return b, ErrForeignPoint
+			}
+			return b, fmt.Errorf("admin: barista point: %w", err)
+		}
+		b.PointID = pointID
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return b, fmt.Errorf("admin: barista commit: %w", err)
 	}
-	b.Email, b.PointID = email, pointID
 	return b, nil
 }
 
@@ -444,12 +444,22 @@ func (s *Store) CreateBarista(ctx context.Context, email, passwordHash string, p
 // пароля возвращается как есть; расшифровывает её хендлер.
 func (s *Store) ListBaristas(ctx context.Context, ownerID string) ([]Barista, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT u.id, u.email, bp.point_id, p.title, bp.created_at::text, u.password_enc
-		FROM barista_points bp
-		JOIN users u ON u.id = bp.user_id
-		JOIN points p ON p.id = bp.point_id
-		WHERE p.owner_id = $1 AND p.deleted_at IS NULL
-		ORDER BY bp.created_at DESC`, ownerID)
+		SELECT u.id, u.email,
+		       COALESCE(bp.point_id::text, ''), COALESCE(p.title, ''),
+		       u.created_at::text, u.password_enc
+		FROM users u
+		LEFT JOIN barista_points bp ON bp.user_id = u.id
+		LEFT JOIN points p ON p.id = bp.point_id
+		WHERE u.role = 'barista'
+		  AND (
+		      u.owner_id = $1
+		      OR EXISTS (
+		          SELECT 1 FROM barista_points bp2
+		          JOIN points p2 ON p2.id = bp2.point_id
+		          WHERE bp2.user_id = u.id AND p2.owner_id = $1 AND p2.deleted_at IS NULL
+		      )
+		  )
+		ORDER BY u.created_at DESC`, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("admin: baristas list: %w", err)
 	}
@@ -487,11 +497,16 @@ func (s *Store) UpdateBarista(ctx context.Context, ownerID, baristaID string, pa
 	var owned bool
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT 1
-			FROM barista_points bp
-			JOIN users u ON u.id = bp.user_id
-			JOIN points p ON p.id = bp.point_id
-			WHERE bp.user_id = $1 AND u.role = 'barista' AND p.owner_id = $2
+			SELECT 1 FROM users u
+			WHERE u.id = $1 AND u.role = 'barista'
+			  AND (
+			      u.owner_id = $2
+			      OR EXISTS (
+			          SELECT 1 FROM barista_points bp
+			          JOIN points p ON p.id = bp.point_id
+			          WHERE bp.user_id = u.id AND p.owner_id = $2 AND p.deleted_at IS NULL
+			      )
+			  )
 		)`, baristaID, ownerID,
 	).Scan(&owned); err != nil {
 		return b, fmt.Errorf("admin: barista owner check: %w", err)
@@ -514,8 +529,11 @@ func (s *Store) UpdateBarista(ctx context.Context, ownerID, baristaID string, pa
 		return b, fmt.Errorf("admin: barista update: %w", err)
 	}
 	if patch.PointID != nil {
-		if _, err := tx.Exec(ctx,
-			`UPDATE barista_points SET point_id = $2 WHERE user_id = $1`,
+		// Необязательная запасная привязка: старый API/тесты. Обычный путь —
+		// график смен, поэтому UI больше не отправляет point_id.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO barista_points (user_id, point_id) VALUES ($1, $2)
+			ON CONFLICT (user_id) DO UPDATE SET point_id = EXCLUDED.point_id`,
 			baristaID, *patch.PointID,
 		); err != nil {
 			return b, fmt.Errorf("admin: barista rebind: %w", err)
@@ -530,11 +548,13 @@ func (s *Store) UpdateBarista(ctx context.Context, ownerID, baristaID string, pa
 	}
 
 	err = tx.QueryRow(ctx, `
-		SELECT u.id, u.email, bp.point_id, p.title, bp.created_at::text, u.password_enc
-		FROM barista_points bp
-		JOIN users u ON u.id = bp.user_id
-		JOIN points p ON p.id = bp.point_id
-		WHERE bp.user_id = $1`, baristaID,
+		SELECT u.id, u.email,
+		       COALESCE(bp.point_id::text, ''), COALESCE(p.title, ''),
+		       u.created_at::text, u.password_enc
+		FROM users u
+		LEFT JOIN barista_points bp ON bp.user_id = u.id
+		LEFT JOIN points p ON p.id = bp.point_id
+		WHERE u.id = $1`, baristaID,
 	).Scan(&b.ID, &b.Email, &b.PointID, &b.PointTitle, &b.CreatedAt, &b.PasswordEnc)
 	if err != nil {
 		return b, fmt.Errorf("admin: barista reload: %w", err)

@@ -1,10 +1,11 @@
 // Package shifts — график работы бариста: какие дни, точки и часы смены.
 //
-// Один бариста может работать на нескольких точках. barista_points остаётся
-// «основной точкой»: она нужна старым аккаунтам и работает как запасной
-// вариант, если на сегодня смен в графике нет. Как только у точки появляются
-// смены, точка считается управляемой графиком: гости видят её открытой только
-// в часы, когда на ней есть бариста.
+// Один бариста может работать на нескольких точках. Точки задаются графиком
+// смен; обязательной привязки к точке нет. barista_points остаётся только у
+// старых аккаунтов (и как необязательный запасной вариант, если на сегодня
+// смен нет). Как только у владельца появляются смены, его точки считаются
+// управляемыми графиком: гости видят их открытыми только в часы, когда на
+// точке есть бариста.
 package shifts
 
 import (
@@ -191,8 +192,8 @@ func (s *Store) Delete(ctx context.Context, ownerID, shiftID string) error {
 }
 
 // AccessiblePoints — точки, где бариста может работать сегодня. Если на
-// сегодня смен нет, возвращается основная точка (совместимость со старыми
-// аккаунтами и владельцами, которые ещё не завели график).
+// сегодня смен нет, возвращается старая привязка barista_points (совместимость
+// с аккаунтами, созданными до графика); у новых бариста её нет.
 func (s *Store) AccessiblePoints(ctx context.Context, baristaID string, now time.Time) ([]PointRef, error) {
 	rows, err := s.pool.Query(ctx, `
 		WITH today AS (
@@ -235,7 +236,7 @@ func (s *Store) AccessiblePoints(ctx context.Context, baristaID string, now time
 
 // CanWorkAt — может ли бариста менять заказы на этой точке сегодня. Днём
 // смены доступны все точки из графика на сегодня; если смен на сегодня нет —
-// работает старая привязка barista_points.
+// работает старая привязка barista_points (если она есть).
 func (s *Store) CanWorkAt(ctx context.Context, baristaID, pointID string, now time.Time) (bool, error) {
 	var ok bool
 	err := s.pool.QueryRow(ctx, `
@@ -273,7 +274,8 @@ func (s *Store) baristaOwnedBy(ctx context.Context, ownerID, baristaID string) (
 			SELECT 1 FROM users u
 			WHERE u.id = $1 AND u.role = 'barista'
 			  AND (
-			    EXISTS (
+			    u.owner_id = $2
+			    OR EXISTS (
 			      SELECT 1 FROM barista_points bp
 			      JOIN points p ON p.id = bp.point_id
 			      WHERE bp.user_id = u.id AND p.owner_id = $2 AND p.deleted_at IS NULL
