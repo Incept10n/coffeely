@@ -22,6 +22,9 @@ var (
 	ErrPointBusy     = httpx.NewError(409, "point_busy", "точка перегружена, попробуйте позже")
 	// Точка с графиком закрыта, пока на ней нет бариста по смене.
 	ErrPointClosed = httpx.NewError(409, "point_closed", "точка закрыта — бариста не на смене")
+	// Точка ещё открыта, но до конца смены/рабочего дня не хватает времени
+	// приготовить заказ. Это не перегрузка: окна просто уже не будет.
+	ErrPointClosing = httpx.NewError(409, "point_closing", "точка скоро закроется — не успеем приготовить заказ")
 )
 
 // maxLead — дальше этого от «сейчас» заказ не назначаем: лучше честно отказать,
@@ -437,6 +440,10 @@ func (s *Store) PlanSlot(ctx context.Context, tx pgx.Tx, pointID string, ownPrep
 	// Не больше окна на день вперёд: 24 ч / 5 мин = 288 окон, запас — 512 итераций.
 	deadlineLimit := now.Add(maxLead)
 	candidate := ready
+	// Был ли хотя бы один подходящий по времени/смене/перерыву слот?
+	// Если нет — дело не в ёмкости, а в том, что до закрытия не хватает
+	// времени приготовить заказ.
+	windowFound := false
 	for i := 0; i < 512; i++ {
 		if candidate.After(deadlineLimit) {
 			break
@@ -468,6 +475,7 @@ func (s *Store) PlanSlot(ctx context.Context, tx pgx.Tx, pointID string, ownPrep
 				continue
 			}
 		}
+		windowFound = true
 
 		var taken int
 		if err := tx.QueryRow(ctx, `
@@ -487,6 +495,23 @@ func (s *Store) PlanSlot(ctx context.Context, tx pgx.Tx, pointID string, ownPrep
 			}, nil
 		}
 		candidate = wEnd
+	}
+	if !windowFound {
+		// Если точка прямо сейчас в рабочих часах и не на перерыве, значит
+		// заказ не помещается до закрытия. Иначе оставляем прежний point_busy:
+		// точка была закрыта, и это не «перегрузка».
+		local := now.In(loc)
+		minutes := local.Hour()*60 + local.Minute()
+		onBreak := false
+		for _, b := range breakRanges(capacity) {
+			if newDayRange(b.start, b.end).contains(minutes) {
+				onBreak = true
+				break
+			}
+		}
+		if work.contains(minutes) && !onBreak {
+			return SlotPlan{}, ErrPointClosing
+		}
 	}
 	return SlotPlan{}, ErrPointBusy
 }

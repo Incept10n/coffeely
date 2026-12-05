@@ -253,6 +253,67 @@ func TestBaristaWithoutPointE2E(t *testing.T) {
 	}
 }
 
+// У конца смены заказ не помещается до закрытия: это не «перегружена»,
+// а отдельная ошибка point_closing с честным текстом.
+func TestPointClosingE2E(t *testing.T) {
+	e := newTestEnv(t)
+	e.srv = httptest.NewServer(e.handler)
+	t.Cleanup(e.srv.Close)
+	ctx := context.Background()
+
+	moscow, _ := time.LoadLocation("Europe/Moscow")
+	now := time.Now().In(moscow)
+	end := now.Add(2 * time.Minute)
+	if end.Format("2006-01-02") != now.Format("2006-01-02") {
+		t.Skip("у границы суток смена через полночь не поддерживается")
+	}
+
+	var ownerID string
+	if err := e.pool.QueryRow(ctx,
+		`INSERT INTO users (email, role, password_hash)
+		 VALUES ($1, 'owner', $2) RETURNING id`,
+		uniqueEmail(), "$argon2id$v=19$m=65536,t=3,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+	).Scan(&ownerID); err != nil {
+		t.Fatalf("seed owner: %v", err)
+	}
+	ownerAccess, err := auth.IssueAccessToken(e.cfg, ownerID, "owner", "owner-closing@test.coffeely")
+	if err != nil {
+		t.Fatalf("owner token: %v", err)
+	}
+	pointID, menuID := seedOwnedPoint(t, e, ownerID, "Точка перед закрытием")
+
+	var baristaID string
+	if err := e.pool.QueryRow(ctx,
+		`INSERT INTO users (email, role, password_hash, owner_id)
+		 VALUES ($1, 'barista', $2, $3) RETURNING id`,
+		uniqueEmail(), "$argon2id$v=19$m=65536,t=3,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", ownerID,
+	).Scan(&baristaID); err != nil {
+		t.Fatalf("seed barista: %v", err)
+	}
+
+	today := now.Format("2006-01-02")
+	status, resp := e.doJSON(t, "POST", "/admin/baristas/"+baristaID+"/shifts", ownerAccess, map[string]string{
+		"point_id": pointID, "work_date": today, "starts_at": "00:00", "ends_at": end.Format("15:04"),
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create closing shift: %d %v", status, resp)
+	}
+
+	status, resp = e.doJSON(t, "POST", "/auth/register", "", map[string]string{"email": uniqueEmail(), "password": "supersecret1"})
+	if status != http.StatusCreated {
+		t.Fatalf("register client: %d", status)
+	}
+	clientAccess, _ := tokensFrom(t, resp)
+
+	status, resp = e.doJSON(t, "POST", "/orders", clientAccess, map[string]any{
+		"point_id": pointID,
+		"items":    []map[string]any{{"menu_item_id": menuID, "qty": 1}},
+	})
+	if status != http.StatusConflict || resp["code"] != "point_closing" {
+		t.Fatalf("заказ перед закрытием: ждём 409 point_closing, получили %d %v", status, resp)
+	}
+}
+
 // Готовый заказ после окна выдачи утилизируется без причины; гость видит
 // статус «утилизирован», архив KDS его содержит.
 func TestUtilizedOrderE2E(t *testing.T) {
