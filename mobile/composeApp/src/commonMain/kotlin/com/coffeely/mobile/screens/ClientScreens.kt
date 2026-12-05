@@ -680,7 +680,7 @@ private fun PointScreen(
                                     busy = false
                                 }
                             },
-                            // Закрытая точка заказ не примет (сервер вернёт point_busy).
+                            // Закрытая точка заказ не примет (сервер вернёт point_closed).
                             enabled = !busy && point.load.is_open,
                         ) {
                             Text(

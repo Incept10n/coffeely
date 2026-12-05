@@ -14,7 +14,8 @@ import (
 	"github.com/Incept10n/coffeely/backend/internal/auth"
 )
 
-// seedClientFlow: точка с ёмкостью 1 заказ/окно и точка с дефолтной ёмкостью (3).
+// seedClientFlow: две открытые точки с меню. Лимит заказов на окно больше не
+// ограничивает приём — очередь раздвигает время готовности.
 func seedClientFlow(t *testing.T, e *testEnv) (pointTight, pointDefault, menuID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -174,7 +175,8 @@ func TestClientFlowE2E(t *testing.T) {
 		t.Fatalf("загрузка точки: %v", tightLoad)
 	}
 
-	// второй заказ: окно не то же (ёмкость 1 на окно + очередь) — клиент не получает отказ
+	// второй заказ: клиент не получает отказ; время готовности не раньше
+	// первого (очередь учитывается, но жёсткого лимита на окно нет).
 	status, resp = e.doJSON(t, "POST", "/orders", clientB, map[string]any{
 		"point_id": pointTight,
 		"items":    []map[string]any{{"menu_item_id": menuID, "qty": 1}},
@@ -183,8 +185,8 @@ func TestClientFlowE2E(t *testing.T) {
 		t.Fatalf("order B: %d: %v", status, resp)
 	}
 	slotB := parseTime(t, resp["pickup_slot_start"])
-	if !slotB.After(slotStart) {
-		t.Fatalf("второй заказ в то же окно: %v vs %v", slotB, slotStart)
+	if slotB.Before(slotStart) {
+		t.Fatalf("второй заказ раньше первого: %v vs %v", slotB, slotStart)
 	}
 
 	// статус виден баристе точки
@@ -208,45 +210,7 @@ func TestClientFlowE2E(t *testing.T) {
 	}
 }
 
-// Ёмкость окна: при prep=0 заказы пакуются в окно до лимита, затем едут дальше.
-func TestWindowCapacityE2E(t *testing.T) {
-	e := newTestEnv(t)
-	e.srv = httptest.NewServer(e.handler)
-	t.Cleanup(e.srv.Close)
-
-	_, pointDefault, _ := seedClientFlow(t, e)
-	ctx := context.Background()
-	var menuID string
-	if err := e.pool.QueryRow(ctx,
-		`INSERT INTO menu_items (point_id, title, price_minor, prep_seconds) VALUES ($1, 'Американо', 18000, 0) RETURNING id`,
-		pointDefault,
-	).Scan(&menuID); err != nil {
-		t.Fatalf("seed menu default: %v", err)
-	}
-
-	body := map[string]any{
-		"point_id": pointDefault,
-		"items":    []map[string]any{{"menu_item_id": menuID, "qty": 1}},
-	}
-	var slots []time.Time
-	for i := 0; i < 4; i++ {
-		access := registerClient(t, e)
-		status, resp := e.doJSON(t, "POST", "/orders", access, body)
-		if status != http.StatusCreated {
-			t.Fatalf("заказ %d: %d: %v", i, status, resp)
-		}
-		slots = append(slots, parseTime(t, resp["pickup_slot_start"]))
-	}
-	// первые три — одно окно (лимит 3), четвёртый — следующее
-	if !slots[0].Equal(slots[2]) {
-		t.Fatalf("первые три заказа должны попасть в одно окно: %v", slots)
-	}
-	if !slots[3].After(slots[2]) {
-		t.Fatalf("четвёртый заказ должен уехать в следующее окно: %v", slots)
-	}
-}
-
-// Закрытая точка: ближайшее открытие дальше maxLead → 409 point_busy.
+// Закрытая точка: заказ не принимаем, но это не «перегрузка» — point_closed.
 func TestClosedPointE2E(t *testing.T) {
 	e := newTestEnv(t)
 	e.srv = httptest.NewServer(e.handler)
@@ -256,14 +220,13 @@ func TestClosedPointE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tz: %v", err)
 	}
-	// Рабочие часы начинаются через 6 часов: сейчас точка закрыта, а «через 6
-	// часов» — дальше maxLead (2 часа), значит вместо заказа будет отказ.
+	// Рабочие часы начинаются через 6 часов: сейчас точка закрыта.
 	now := time.Now().In(moscow)
 	start := now.Add(6 * time.Hour)
 	cfg, _ := json.Marshal(map[string]any{
-		"window_minutes": 5, "max_orders_per_window": 3,
-		"work_start": start.Format("15:04"),
-		"work_end":   start.Add(time.Hour).Format("15:04"),
+		"window_minutes": 5,
+		"work_start":     start.Format("15:04"),
+		"work_end":       start.Add(time.Hour).Format("15:04"),
 	})
 	var pointID, menuID string
 	if err := e.pool.QueryRow(context.Background(),
@@ -286,13 +249,13 @@ func TestClosedPointE2E(t *testing.T) {
 	if status != http.StatusConflict {
 		t.Fatalf("закрытая точка: ждём 409, получили %d: %v", status, resp)
 	}
-	if code, _ := resp["code"].(string); code != "point_busy" {
+	if code, _ := resp["code"].(string); code != "point_closed" {
 		t.Fatalf("код ошибки: %v", resp["code"])
 	}
 }
 
 // Ночная точка (конец смены раньше начала) открыта: время идёт вперёд, 22 часа
-// работы. Раньше такой конфиг означал «закрыто круглосуточно» → 409 point_busy.
+// работы. Раньше такой конфиг ошибочно означал «закрыто круглосуточно».
 func TestOvernightPointE2E(t *testing.T) {
 	e := newTestEnv(t)
 	e.srv = httptest.NewServer(e.handler)

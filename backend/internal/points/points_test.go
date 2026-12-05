@@ -58,8 +58,7 @@ func TestWindowGrid(t *testing.T) {
 	if _, _, open := windowAt(at(21, 0), loc, day, 5); open {
 		t.Fatal("21:00 должно быть закрыто")
 	}
-	// до открытия — закрыто: «первое окно дня» назначает только
-	// nextOpening (и дальше работает лимит maxLead)
+	// до открытия — закрыто: «первое окно дня» рассчитывает nextOpening
 	if _, _, open := windowAt(at(6, 0), loc, day, 5); open {
 		t.Fatal("06:00 до открытия должно быть закрыто")
 	}

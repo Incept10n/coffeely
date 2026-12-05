@@ -19,17 +19,19 @@ import (
 
 var (
 	ErrPointNotFound = httpx.NewError(404, "point_not_found", "точка не найдена")
-	ErrPointBusy     = httpx.NewError(409, "point_busy", "точка перегружена, попробуйте позже")
+	// Оставляем код point_busy для совместимости, но это уже не «перегрузка»
+	// по лимиту окон, а страховка на случай, если планировщик не смог найти
+	// время (например, очередь длиннее нескольких суток).
+	ErrPointNoSlot = httpx.NewError(409, "point_busy", "не удалось подобрать время — попробуйте позже")
+	// Точка закрыта: вне рабочих часов или (для точки с графиком) без смены.
+	ErrPointClosed = httpx.NewError(409, "point_closed", "точка сейчас закрыта")
 	// Точка с графиком закрыта, пока на ней нет бариста по смене.
-	ErrPointClosed = httpx.NewError(409, "point_closed", "точка закрыта — бариста не на смене")
+	ErrNoBaristaOnShift = httpx.NewError(409, "point_closed", "точка закрыта — бариста не на смене")
+	ErrPointOnBreak     = httpx.NewError(409, "point_on_break", "точка на перерыве")
 	// Точка ещё открыта, но до конца смены/рабочего дня не хватает времени
 	// приготовить заказ. Это не перегрузка: окна просто уже не будет.
 	ErrPointClosing = httpx.NewError(409, "point_closing", "точка скоро закроется — не успеем приготовить заказ")
 )
-
-// maxLead — дальше этого от «сейчас» заказ не назначаем: лучше честно отказать,
-// чем пообещать кофе через три часа.
-const maxLead = 120 * time.Minute
 
 // Break — перерыв в работе точки ("HH:MM" локального времени точки).
 // Несколько перерывов за день — нормально: обед и техпауза.
@@ -40,8 +42,10 @@ type Break struct {
 
 // CapacityConfig — параметры ёмкости точки (jsonb capacity_config).
 type CapacityConfig struct {
-	WindowMinutes      int    // длина окна производства
-	MaxOrdersPerWindow int    // лимит заказов на окно
+	WindowMinutes int // длина окна производства
+	// MaxOrdersPerWindow — исторический параметр: остался в конфиге для
+	// аналитики и старых данных, но планировщик его больше не ограничивает.
+	MaxOrdersPerWindow int
 	WorkStart          string // "HH:MM" локального времени точки
 	WorkEnd            string
 	Breaks             []Break // перерывы внутри рабочего дня
@@ -373,13 +377,14 @@ func (s *Store) Menu(ctx context.Context, pointID string) ([]MenuItem, error) {
 	return out, addonRows.Err()
 }
 
-// PlanSlot — движок ёмкости v2: назначает ближайшее окно, в котором точка
+// PlanSlot — движок времени точки: назначает ближайшее окно, в котором точка
 // успеет сделать заказ, с учётом того, что уже стоит в очереди.
 //
 // Модель: точка — один производственный поток. Время готовности =
 // «сейчас» + работа в очереди + собственный prep заказа, округлённое вверх до
-// сетки окон точки. Если выбранное окно заполнено (лимит заказов), берётся
-// следующее. Дальше maxLead — отказ point_busy.
+// сетки окон точки. Жёсткого лимита заказов на окно нет: чем больше очередь,
+// тем позже окно. Отказ — только если точка закрыта/на перерыве или если до
+// закрытия не хватает времени приготовить заказ.
 //
 // Вызывается внутри транзакции создания заказа; advisory-lock по точке
 // закрывает гонку двух клиентов на одно окно.
@@ -389,12 +394,31 @@ func (s *Store) PlanSlot(ctx context.Context, tx pgx.Tx, pointID string, ownPrep
 		return SlotPlan{}, err
 	}
 
+	work, err := workRange(capacity)
+	if err != nil {
+		return SlotPlan{}, fmt.Errorf("points: часы работы: %w", err)
+	}
+	breaks := breakRanges(capacity)
+
+	// Точка принимает заказ только когда она реально открыта: рабочие часы,
+	// не перерыв и (если включён график) бариста на смене.
+	localNow := now.In(loc)
+	nowMinutes := localNow.Hour()*60 + localNow.Minute()
+	if !work.contains(nowMinutes) {
+		return SlotPlan{}, ErrPointClosed
+	}
+	for _, b := range breaks {
+		if newDayRange(b.start, b.end).contains(nowMinutes) {
+			return SlotPlan{}, ErrPointOnBreak
+		}
+	}
+
 	managed, onShift, err := scheduleStateTx(ctx, tx, pointID, now)
 	if err != nil {
 		return SlotPlan{}, err
 	}
 	if managed && !onShift {
-		return SlotPlan{}, ErrPointClosed
+		return SlotPlan{}, ErrNoBaristaOnShift
 	}
 
 	if _, err := tx.Exec(ctx,
@@ -418,12 +442,6 @@ func (s *Store) PlanSlot(ctx context.Context, tx pgx.Tx, pointID string, ownPrep
 		return SlotPlan{}, fmt.Errorf("points: queue prep: %w", err)
 	}
 
-	work, err := workRange(capacity)
-	if err != nil {
-		return SlotPlan{}, fmt.Errorf("points: часы работы: %w", err)
-	}
-	breaks := breakRanges(capacity)
-
 	// Бариста сначала должен взять заказ в работу. ETA точки — это не только
 	// подсказка гостю, но и нижняя граница старта производства: без неё окно
 	// могло оказаться раньше, чем бариста откроет заказ, и гость видел «готово»
@@ -437,21 +455,21 @@ func (s *Store) PlanSlot(ctx context.Context, tx pgx.Tx, pointID string, ownPrep
 		ready = now
 	}
 
-	// Не больше окна на день вперёд: 24 ч / 5 мин = 288 окон, запас — 512 итераций.
-	deadlineLimit := now.Add(maxLead)
+	// Никакого жёсткого лимита заказов на окно: очередь уже раздвигает время
+	// (сумма prep активных заказов). Ищем первое окно после готовности; если
+	// оно уже за закрытием — честно говорим, что не успеваем.
 	candidate := ready
-	// Был ли хотя бы один подходящий по времени/смене/перерыву слот?
-	// Если нет — дело не в ёмкости, а в том, что до закрытия не хватает
-	// времени приготовить заказ.
-	windowFound := false
+	nowDate := now.In(loc).Format("2006-01-02")
 	for i := 0; i < 512; i++ {
-		if candidate.After(deadlineLimit) {
-			break
+		// Смены задаются в пределах календарного дня. Если очередь уехала за
+		// полночь, сегодняшняя смена уже не поможет — честно говорим, что не
+		// успеваем, вместо бесконечного поиска окон на следующий день.
+		if managed && candidate.In(loc).Format("2006-01-02") != nowDate {
+			return SlotPlan{}, ErrPointClosing
 		}
 		wStart, wEnd, open := windowAt(candidate, loc, work, capacity.WindowMinutes)
 		if !open {
-			candidate = nextOpening(candidate, loc, work)
-			continue
+			return SlotPlan{}, ErrPointClosing
 		}
 		// Окно должно начинаться не раньше, чем точка освободится: бариста
 		// получает полный prep заказа ДО начала окна (ядро AIK-11).
@@ -475,45 +493,16 @@ func (s *Store) PlanSlot(ctx context.Context, tx pgx.Tx, pointID string, ownPrep
 				continue
 			}
 		}
-		windowFound = true
-
-		var taken int
-		if err := tx.QueryRow(ctx, `
-			SELECT count(*) FROM orders
-			WHERE point_id = $1 AND status <> 'cancelled'
-			  AND pickup_slot_start >= $2 AND pickup_slot_start < $3`,
-			pointID, wStart, wEnd,
-		).Scan(&taken); err != nil {
-			return SlotPlan{}, fmt.Errorf("points: window count: %w", err)
-		}
-		if taken < capacity.MaxOrdersPerWindow {
-			return SlotPlan{
-				Start:        wStart,
-				End:          wEnd,
-				Deadline:     wStart.Add(-ownPrep),
-				QueueSeconds: queueSeconds,
-			}, nil
-		}
-		candidate = wEnd
+		return SlotPlan{
+			Start:        wStart,
+			End:          wEnd,
+			Deadline:     wStart.Add(-ownPrep),
+			QueueSeconds: queueSeconds,
+		}, nil
 	}
-	if !windowFound {
-		// Если точка прямо сейчас в рабочих часах и не на перерыве, значит
-		// заказ не помещается до закрытия. Иначе оставляем прежний point_busy:
-		// точка была закрыта, и это не «перегрузка».
-		local := now.In(loc)
-		minutes := local.Hour()*60 + local.Minute()
-		onBreak := false
-		for _, b := range breakRanges(capacity) {
-			if newDayRange(b.start, b.end).contains(minutes) {
-				onBreak = true
-				break
-			}
-		}
-		if work.contains(minutes) && !onBreak {
-			return SlotPlan{}, ErrPointClosing
-		}
-	}
-	return SlotPlan{}, ErrPointBusy
+	// Сюда попадаем только при абсурдно длинной очереди (несколько суток)
+	// на круглосуточной точке. Это страховка, а не обычный «перегруз».
+	return SlotPlan{}, ErrPointNoSlot
 }
 
 // scheduleStateTx — управляется ли точка графиком и есть ли смена сейчас.
