@@ -312,7 +312,8 @@ fun LoginScreen(api: ApiClient, notice: String? = null, onLoggedIn: (UserDto) ->
                     ) {
                         Checkbox(checked = agreed, onCheckedChange = { agreed = it })
                         Text(
-                            "Принимаю оферту и политику обработки данных",
+                            "Согласен с обработкой персональных данных и публичной " +
+                                "офертой для клиентов",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }

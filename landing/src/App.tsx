@@ -704,6 +704,18 @@ type Barista = {
   password?: string;
 };
 
+// Смена графика: какой день, точка и локальные часы. Бариста может работать
+// на разных точках в разные дни, поэтому привязка к точке — только основная.
+type Shift = {
+  id: string;
+  barista_id?: string;
+  point_id: string;
+  point_title: string;
+  work_date: string;
+  starts_at: string;
+  ends_at: string;
+};
+
 type MenuItem = {
   id: string;
   title: string;
@@ -754,6 +766,7 @@ function OwnerCabinet() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [legalPending, setLegalPending] = useState<LegalPendingDoc[]>([]);
   const [legalBusy, setLegalBusy] = useState(false);
+  const [legalAgreed, setLegalAgreed] = useState(false);
   const [legalError, setLegalError] = useState<string | null>(null);
 
   async function refreshData(token: string) {
@@ -873,8 +886,23 @@ function OwnerCabinet() {
               </li>
             ))}
           </ul>
+          <label className="field field--check">
+            <input
+              type="checkbox"
+              checked={legalAgreed}
+              onChange={(e) => setLegalAgreed(e.target.checked)}
+            />
+            <span>
+              Согласен с обработкой персональных данных и публичной офертой для
+              владельцев кофеен
+            </span>
+          </label>
           {legalError && <p className="owner__error">{legalError}</p>}
-          <button className="button" onClick={() => void acceptLegal()} disabled={legalBusy}>
+          <button
+            className="button"
+            onClick={() => void acceptLegal()}
+            disabled={legalBusy || !legalAgreed}
+          >
             {legalBusy ? "Сохраняем…" : "Принимаю и продолжаю"}
           </button>
         </section>
@@ -957,6 +985,11 @@ function OwnerCabinet() {
 
       <section className="owner__block">
         <h3>Бариста</h3>
+        <p className="owner__hint owner__hint--tight">
+          Один бариста может работать на разных точках: откройте «График» и
+          расставьте смены по дням. Если на точке нет смены, точка закрыта для
+          гостей.
+        </p>
         {baristas.length === 0 && <p className="owner__hint">Рабочих аккаунтов пока нет.</p>}
         <div className="list">
           {baristas.map((b) => (
@@ -2248,13 +2281,14 @@ function BaristaRow({
   onChanged: (msg: string) => void | Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
+  const [showSchedule, setShowSchedule] = useState(false);
 
   return (
     <div className="list__row list__row--stack">
       <div className="owner__row owner__row--between">
         <div>
           <strong>{barista.email}</strong>
-          <span className="badge"> · {barista.point_title}</span>
+          <span className="badge"> · основная точка: {barista.point_title}</span>
         </div>
         <div className="owner__row owner__row--tight">
           <span className="badge">
@@ -2263,6 +2297,13 @@ function BaristaRow({
               {barista.password || "не сохранён — задайте заново"}
             </code>
           </span>
+          <button
+            type="button"
+            className="button button--ghost"
+            onClick={() => setShowSchedule((v) => !v)}
+          >
+            {showSchedule ? "Скрыть график" : "График"}
+          </button>
           <button
             type="button"
             className="button button--ghost"
@@ -2282,6 +2323,252 @@ function BaristaRow({
           }}
         />
       )}
+      {showSchedule && <BaristaSchedule barista={barista} points={points} />}
+    </div>
+  );
+}
+
+/* -------------------------- График бариста ------------------------------ */
+
+const MONTH_NAMES = [
+  "январь", "февраль", "март", "апрель", "май", "июнь",
+  "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь",
+];
+const WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function ymd(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+// Календарь смен баристы: месяц, дни, точки и часы. Пустой день = бариста
+// не работает, а точка с графиком в этот день закрыта для гостей.
+function BaristaSchedule({
+  barista,
+  points,
+}: {
+  barista: Barista;
+  points: Point[];
+}) {
+  const today = new Date();
+  const [month, setMonth] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1));
+  const [selectedDate, setSelectedDate] = useState(() => ymd(today));
+  const [shifts, setShifts] = useState<Shift[]>([]);
+  const [pointId, setPointId] = useState(points[0]?.id ?? "");
+  const [startsAt, setStartsAt] = useState("08:00");
+  const [endsAt, setEndsAt] = useState("14:00");
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const from = ymd(new Date(month.getFullYear(), month.getMonth(), 1));
+  const to = ymd(new Date(month.getFullYear(), month.getMonth() + 1, 0));
+
+  async function load() {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await api<{ shifts: Shift[] }>(
+        `/admin/baristas/${barista.id}/shifts?from=${from}&to=${to}`,
+        { token: loadTokens()?.access },
+      );
+      setShifts(data.shifts ?? []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "не удалось загрузить график");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [barista.id, from, to]);
+
+  useEffect(() => {
+    if (!pointId && points.length > 0) setPointId(points[0].id);
+  }, [pointId, points]);
+
+  function moveMonth(delta: number) {
+    setMonth((m) => new Date(m.getFullYear(), m.getMonth() + delta, 1));
+    setSelectedDate("");
+  }
+
+  async function addShift(e: FormEvent) {
+    e.preventDefault();
+    if (!selectedDate || !pointId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api<Shift>(`/admin/baristas/${barista.id}/shifts`, {
+        method: "POST",
+        token: loadTokens()?.access,
+        body: {
+          point_id: pointId,
+          work_date: selectedDate,
+          starts_at: startsAt,
+          ends_at: endsAt,
+        },
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "не удалось добавить смену");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeShift(id: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/admin/shifts/${id}`, {
+        method: "DELETE",
+        token: loadTokens()?.access,
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "не удалось убрать смену");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const firstWeekday = (month.getDay() + 6) % 7; // календарь с понедельника
+  const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+  const cells: Array<Date | null> = [
+    ...Array.from({ length: firstWeekday }, () => null),
+    ...Array.from(
+      { length: daysInMonth },
+      (_, i) => new Date(month.getFullYear(), month.getMonth(), i + 1),
+    ),
+  ];
+  const dayShifts = shifts.filter((s) => s.work_date === selectedDate);
+  const todayKey = ymd(today);
+  const totalMinutes = shifts.reduce(
+    (sum, s) => sum + Math.max(0, hmToMinutes(s.ends_at) - hmToMinutes(s.starts_at)),
+    0,
+  );
+
+  return (
+    <div className="schedule">
+      <p className="owner__hint owner__hint--tight">
+        График задаёт, на какой точке бариста работает и когда точка открыта
+        для гостей. День без смены = точка закрыта.
+      </p>
+      <div className="schedule__head">
+        <button type="button" className="button button--ghost" onClick={() => moveMonth(-1)}>
+          ←
+        </button>
+        <strong>
+          {MONTH_NAMES[month.getMonth()]} {month.getFullYear()}
+        </strong>
+        <button type="button" className="button button--ghost" onClick={() => moveMonth(1)}>
+          →
+        </button>
+        <span className="badge">
+          {loading ? "загрузка…" : `часов в месяце: ${Math.round(totalMinutes / 60)}`}
+        </span>
+      </div>
+      <div className="schedule__weekdays">
+        {WEEKDAYS.map((d) => (
+          <span key={d}>{d}</span>
+        ))}
+      </div>
+      <div className="schedule__grid">
+        {cells.map((day, index) => {
+          if (!day) return <span key={`empty-${index}`} className="schedule__empty" />;
+          const key = ymd(day);
+          const count = shifts.filter((s) => s.work_date === key).length;
+          return (
+            <button
+              type="button"
+              key={key}
+              className={
+                "schedule__day" +
+                (key === selectedDate ? " is-selected" : "") +
+                (key === todayKey ? " is-today" : "")
+              }
+              onClick={() => setSelectedDate(key)}
+            >
+              <span>{day.getDate()}</span>
+              {count > 0 && <span className="schedule__count">{count}</span>}
+            </button>
+          );
+        })}
+      </div>
+
+      {selectedDate ? (
+        <div className="schedule__panel">
+          <h4>{selectedDate}</h4>
+          {dayShifts.length === 0 ? (
+            <p className="owner__hint owner__hint--tight">Смен нет — точка закрыта.</p>
+          ) : (
+            <ul className="schedule__shifts">
+              {dayShifts.map((s) => (
+                <li key={s.id}>
+                  <span>
+                    {s.starts_at}–{s.ends_at} · {s.point_title}
+                  </span>
+                  <button
+                    type="button"
+                    className="button button--ghost"
+                    disabled={busy}
+                    onClick={() => void removeShift(s.id)}
+                  >
+                    Убрать
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {points.length === 0 ? (
+            <p className="owner__hint">Сначала создайте точку.</p>
+          ) : (
+            <form className="owner__form owner__form--plain" onSubmit={addShift}>
+              <div className="owner__grid">
+                <label className="field">
+                  <span>Точка</span>
+                  <select value={pointId} onChange={(e) => setPointId(e.target.value)}>
+                    {points.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>Начало</span>
+                  <input
+                    type="time"
+                    required
+                    value={startsAt}
+                    onChange={(e) => setStartsAt(e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  <span>Конец</span>
+                  <input
+                    type="time"
+                    required
+                    value={endsAt}
+                    onChange={(e) => setEndsAt(e.target.value)}
+                  />
+                </label>
+              </div>
+              <button className="button" disabled={busy || !pointId}>
+                {busy ? "Сохраняем…" : "Добавить смену"}
+              </button>
+            </form>
+          )}
+        </div>
+      ) : (
+        <p className="owner__hint owner__hint--tight">Выберите день в календаре.</p>
+      )}
+      {error && <p className="owner__error">{error}</p>}
     </div>
   );
 }
@@ -2346,7 +2633,7 @@ function EditBaristaForm({
           />
         </label>
         <label className="field">
-          <span>Точка</span>
+          <span>Основная точка (если на день нет смены в графике)</span>
           <select value={pointId} onChange={(e) => setPointId(e.target.value)}>
             {points.map((p) => (
               <option key={p.id} value={p.id}>
@@ -2442,7 +2729,7 @@ function AddBaristaForm({
     <form className="owner__form" onSubmit={submit}>
       <div className="owner__grid">
         <label className="field">
-          <span>Точка</span>
+          <span>Основная точка (график задаётся после создания)</span>
           <select value={pointId} onChange={(e) => setPointId(e.target.value)}>
             {points.map((p) => (
               <option key={p.id} value={p.id}>

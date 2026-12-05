@@ -157,6 +157,34 @@ data class QueueResponse(
     val orders: List<QueueEntryDto> = emptyList(),
 )
 
+// Точка, где бариста работает сегодня: график может вести его на разные
+// точки в разные дни. Если графика на сегодня нет — основная точка аккаунта.
+@Serializable
+data class BaristaPointDto(
+    val id: String,
+    val title: String = "",
+    val address: String = "",
+    val shift_start: String = "",
+    val shift_end: String = "",
+)
+
+@Serializable
+data class BaristaPointsResponse(val points: List<BaristaPointDto> = emptyList())
+
+// Смена в графике бариста (месяц/день).
+@Serializable
+data class BaristaShiftDto(
+    val id: String,
+    val point_id: String,
+    val point_title: String = "",
+    val work_date: String = "",
+    val starts_at: String = "",
+    val ends_at: String = "",
+)
+
+@Serializable
+data class BaristaShiftsResponse(val shifts: List<BaristaShiftDto> = emptyList())
+
 // Событие realtime-канала: {"type":"order_created"|"order_status","order":{...}}
 @Serializable
 data class WsEvent(val type: String, val order: OrderDto? = null)
@@ -261,6 +289,7 @@ fun statusRu(status: String): String = when (status) {
     "ready" -> "готов — забирайте"
     "given_out" -> "выдан"
     "cancelled" -> "отменён"
+    "utilized" -> "утилизирован"
     else -> status
 }
 
@@ -275,6 +304,7 @@ fun statusKdsRu(status: String): String = when (status) {
     "ready" -> "готов"
     "given_out" -> "выдан"
     "cancelled" -> "отменён"
+    "utilized" -> "утилизирован"
     else -> statusRu(status)
 }
 

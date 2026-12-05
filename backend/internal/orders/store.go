@@ -34,6 +34,12 @@ var (
 	// Гость может передумать, пока заказ не передан в производство. После
 	// «В работе» отмена — только через кофейню (иначе уже потрачены продукты).
 	ErrCancelTooLate = httpx.NewError(409, "cancel_too_late", "заказ уже готовится — отменить можно только через кофейню")
+	// Утилизация — не отмена: заказ приготовлен, но гость не забрал его за
+	// окно выдачи. До истечения окна сервер утилизировать не даёт.
+	ErrUtilizeTooEarly = httpx.NewError(409, "utilize_too_early", "окно выдачи ещё не истекло — заказ нельзя утилизировать")
+	// Бариста может работать только на точке из своей смены на сегодня.
+	ErrForbiddenPoint = httpx.NewError(403, "forbidden_point", "эта точка не в вашей смене")
+	ErrNoShift        = httpx.NewError(409, "no_shift", "на сегодня смен нет — обратитесь к владельцу")
 )
 
 // PickupWindow — сколько готовый заказ ждёт гостя. После этого кофейня вправе
@@ -48,6 +54,7 @@ const (
 	StatusReady        = "ready"
 	StatusGivenOut     = "given_out"
 	StatusCancelled    = "cancelled"
+	StatusUtilized     = "utilized"
 )
 
 // allowedTransitions — граф переходов, ведут бариста (M3) и клиент (отмена в M4).
@@ -59,9 +66,10 @@ const (
 var allowedTransitions = map[string]map[string]bool{
 	StatusPaid:         {StatusInProduction: true, StatusCancelled: true},
 	StatusInProduction: {StatusReady: true, StatusPaid: true, StatusCancelled: true},
-	StatusReady:        {StatusGivenOut: true, StatusInProduction: true, StatusCancelled: true},
+	StatusReady:        {StatusGivenOut: true, StatusInProduction: true, StatusCancelled: true, StatusUtilized: true},
 	StatusGivenOut:     {StatusReady: true},
 	StatusCancelled:    {StatusPaid: true},
+	StatusUtilized:     {StatusReady: true},
 }
 
 // Order — заказ как он уходит в API.
@@ -396,7 +404,7 @@ func (s *Store) HistoryOfPoint(ctx context.Context, pointID string, limit int) (
 		FROM orders o
 		JOIN points p ON p.id = o.point_id
 		WHERE o.point_id = $1
-		  AND o.status IN ($2, $3)
+		  AND o.status IN ($2, $3, $4)
 		  AND EXISTS (
 		      SELECT 1 FROM order_events ev
 		      WHERE ev.order_id = o.id AND ev.event = o.status::text
@@ -404,8 +412,8 @@ func (s *Store) HistoryOfPoint(ctx context.Context, pointID string, limit int) (
 		            = (now() AT TIME ZONE p.timezone)::date
 		  )
 		ORDER BY o.deadline_at DESC
-		LIMIT $4`,
-		pointID, StatusGivenOut, StatusCancelled, limit,
+		LIMIT $5`,
+		pointID, StatusGivenOut, StatusCancelled, StatusUtilized, limit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("orders: history: %w", err)
@@ -426,21 +434,6 @@ func (s *Store) HistoryOfPoint(ctx context.Context, pointID string, limit int) (
 		out = append(out, o)
 	}
 	return out, rows.Err()
-}
-
-// PointOfBarista — точка баристы (один бариста — одна точка).
-func (s *Store) PointOfBarista(ctx context.Context, userID string) (string, error) {
-	var pointID string
-	err := s.pool.QueryRow(ctx,
-		`SELECT point_id FROM barista_points WHERE user_id = $1`, userID,
-	).Scan(&pointID)
-	if err == pgx.ErrNoRows {
-		return "", httpx.NewError(404, "no_point", "за баристой не закреплена точка")
-	}
-	if err != nil {
-		return "", fmt.Errorf("orders: point of barista: %w", err)
-	}
-	return pointID, nil
 }
 
 // CancelEnabled — включил ли владелец кофейни отмену заказов для баристы.
@@ -558,6 +551,14 @@ func (s *Store) Transition(ctx context.Context, orderID, actorID, next, reason s
 			return Order{}, ErrCancelDisabled
 		}
 	}
+	if next == StatusUtilized {
+		// Утилизировать можно только готовый заказ и только после окна выдачи.
+		// Причина не нужна: это системное действие, а не решение баристы.
+		if current != StatusReady || readyAt == nil || !now.After(readyAt.Add(PickupWindow)) {
+			return Order{}, ErrUtilizeTooEarly
+		}
+		reason = ""
+	}
 
 	// Откат закрывающего статуса убирает событие, по которому считаются метрики:
 	// заказ, выданный по ошибке, не должен попадать в отчёты дважды, когда
@@ -583,6 +584,16 @@ func (s *Store) Transition(ctx context.Context, orderID, actorID, next, reason s
 	}
 	// Возврат «Готов → В работе» отменяет и готовность, и возможный промах:
 	// заказ снова в производстве, метрика ещё не закрыта.
+	// Возврат утилизированного заказа в выдачу — исправление ошибочного
+	// нажатия. Событие утилизации удаляем, чтобы заказ не закрылся дважды.
+	if current == StatusUtilized && next == StatusReady {
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM order_events WHERE order_id = $1 AND event = 'utilized'`,
+			orderID,
+		); err != nil {
+			return Order{}, fmt.Errorf("orders: delete utilized event: %w", err)
+		}
+	}
 	if current == StatusReady && next == StatusInProduction {
 		var at time.Time
 		err := tx.QueryRow(ctx,
@@ -622,6 +633,7 @@ func (s *Store) Transition(ctx context.Context, orderID, actorID, next, reason s
 		        ELSE ready_at END,
 		    cancel_reason = CASE
 		        WHEN $2::text = 'cancelled' THEN $5
+		        WHEN $2::text = 'utilized' THEN ''
 		        WHEN $2::text = 'paid' AND $3::text = 'cancelled' THEN ''
 		        ELSE cancel_reason END
 		WHERE id = $1`,
@@ -661,7 +673,7 @@ func (s *Store) Metrics(ctx context.Context, pointID string, day time.Time) (onT
 		WITH outs AS (
 			SELECT DISTINCT ON (o.id) o.id, o.ready_at, o.pickup_slot_start
 			FROM orders o
-			JOIN order_events ev ON ev.order_id = o.id AND ev.event = 'given_out'
+			JOIN order_events ev ON ev.order_id = o.id AND ev.event IN ('given_out', 'utilized')
 			JOIN points p ON p.id = o.point_id
 			WHERE o.point_id = $1
 			  AND (ev.at AT TIME ZONE p.timezone)::date = ($2::timestamptz AT TIME ZONE p.timezone)::date

@@ -20,6 +20,8 @@ import (
 var (
 	ErrPointNotFound = httpx.NewError(404, "point_not_found", "точка не найдена")
 	ErrPointBusy     = httpx.NewError(409, "point_busy", "точка перегружена, попробуйте позже")
+	// Точка с графиком закрыта, пока на ней нет бариста по смене.
+	ErrPointClosed = httpx.NewError(409, "point_closed", "точка закрыта — бариста не на смене")
 )
 
 // maxLead — дальше этого от «сейчас» заказ не назначаем: лучше честно отказать,
@@ -253,7 +255,27 @@ func (s *Store) List(ctx context.Context, now time.Time) ([]Point, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT p.id, p.title, COALESCE(u.brand_name, ''), COALESCE(p.address, ''),
 		       p.lat, p.lng, p.geo, p.timezone, p.capacity_config,
-		       COALESCE(q.prep_seconds, 0), COALESCE(q.active_orders, 0)
+		       COALESCE(q.prep_seconds, 0), COALESCE(q.active_orders, 0),
+		       EXISTS (
+		           SELECT 1 FROM barista_shifts bs
+		           JOIN points bp ON bp.id = bs.point_id
+		           WHERE bp.deleted_at IS NULL
+		             AND (bs.point_id = p.id
+		                  OR (p.owner_id IS NOT NULL AND bp.owner_id = p.owner_id))
+		       ) AS has_shifts,
+		       EXISTS (
+		           SELECT 1 FROM barista_shifts bs
+		           WHERE bs.point_id = p.id
+		             AND bs.work_date = ($1::timestamptz AT TIME ZONE p.timezone)::date
+		             AND ($1::timestamptz AT TIME ZONE p.timezone)::time >= bs.starts_at
+		             AND ($1::timestamptz AT TIME ZONE p.timezone)::time < bs.ends_at
+		       ) AS on_shift,
+		       COALESCE((
+		           SELECT to_char(min(bs.starts_at), 'HH24:MI') FROM barista_shifts bs
+		           WHERE bs.point_id = p.id
+		             AND bs.work_date = ($1::timestamptz AT TIME ZONE p.timezone)::date
+		             AND bs.starts_at > ($1::timestamptz AT TIME ZONE p.timezone)::time
+		       ), '') AS next_shift
 		FROM points p
 		LEFT JOIN users u ON u.id = p.owner_id
 		LEFT JOIN LATERAL (
@@ -269,7 +291,7 @@ func (s *Store) List(ctx context.Context, now time.Time) ([]Point, error) {
 			WHERE o.point_id = p.id AND o.status IN ('paid', 'in_production')
 		) q ON true
 		WHERE p.is_active AND p.verification_status = 'approved' AND p.deleted_at IS NULL
-		ORDER BY p.title`)
+		ORDER BY p.title`, now)
 	if err != nil {
 		return nil, fmt.Errorf("points: list: %w", err)
 	}
@@ -279,14 +301,16 @@ func (s *Store) List(ctx context.Context, now time.Time) ([]Point, error) {
 	for rows.Next() {
 		var p Point
 		var geo, capacityRaw []byte
+		var sched scheduleInfo
 		if err := rows.Scan(&p.ID, &p.Title, &p.BrandName, &p.Address, &p.Lat, &p.Lng, &geo, &p.Timezone, &capacityRaw,
-			&p.Load.WaitSeconds, &p.Load.ActiveOrders); err != nil {
+			&p.Load.WaitSeconds, &p.Load.ActiveOrders,
+			&sched.managed, &sched.onShift, &sched.nextShift); err != nil {
 			return nil, fmt.Errorf("points: scan: %w", err)
 		}
 		p.Geo = json.RawMessage(geo)
 		capacity := parseCapacity(capacityRaw)
 		p.Load.AcceptETASeconds = capacity.AcceptETAMinutes * 60
-		p.Load.IsOpen, p.Load.OpensAt, p.Load.OnBreak = openState(capacity, p.Timezone, now)
+		p.Load.IsOpen, p.Load.OpensAt, p.Load.OnBreak = openState(capacity, p.Timezone, now, sched)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -362,6 +386,14 @@ func (s *Store) PlanSlot(ctx context.Context, tx pgx.Tx, pointID string, ownPrep
 		return SlotPlan{}, err
 	}
 
+	managed, onShift, err := scheduleStateTx(ctx, tx, pointID, now)
+	if err != nil {
+		return SlotPlan{}, err
+	}
+	if managed && !onShift {
+		return SlotPlan{}, ErrPointClosed
+	}
+
 	if _, err := tx.Exec(ctx,
 		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, pointID+"|plan",
 	); err != nil {
@@ -425,6 +457,17 @@ func (s *Store) PlanSlot(ctx context.Context, tx pgx.Tx, pointID string, ownPrep
 			candidate = bEnd
 			continue
 		}
+		// Точка с графиком принимает заказы только на окна внутри смены.
+		if managed {
+			covered, err := shiftCovers(ctx, tx, pointID, wStart, wEnd, loc)
+			if err != nil {
+				return SlotPlan{}, err
+			}
+			if !covered {
+				candidate = wEnd
+				continue
+			}
+		}
 
 		var taken int
 		if err := tx.QueryRow(ctx, `
@@ -446,6 +489,57 @@ func (s *Store) PlanSlot(ctx context.Context, tx pgx.Tx, pointID string, ownPrep
 		candidate = wEnd
 	}
 	return SlotPlan{}, ErrPointBusy
+}
+
+// scheduleStateTx — управляется ли точка графиком и есть ли смена сейчас.
+func scheduleStateTx(ctx context.Context, tx pgx.Tx, pointID string, now time.Time) (managed, onShift bool, err error) {
+	err = tx.QueryRow(ctx, `
+		SELECT
+			EXISTS (
+				SELECT 1 FROM barista_shifts s
+				JOIN points sp ON sp.id = s.point_id
+				JOIN points p ON p.id = $1
+				WHERE sp.deleted_at IS NULL
+				  AND (s.point_id = $1
+				       OR (p.owner_id IS NOT NULL AND sp.owner_id = p.owner_id))
+			),
+			EXISTS (
+				SELECT 1 FROM barista_shifts s
+				JOIN points p ON p.id = s.point_id
+				WHERE s.point_id = $1
+				  AND s.work_date = ($2::timestamptz AT TIME ZONE p.timezone)::date
+				  AND ($2::timestamptz AT TIME ZONE p.timezone)::time >= s.starts_at
+				  AND ($2::timestamptz AT TIME ZONE p.timezone)::time < s.ends_at
+			)`, pointID, now,
+	).Scan(&managed, &onShift)
+	if err != nil {
+		return false, false, fmt.Errorf("points: schedule state: %w", err)
+	}
+	return managed, onShift, nil
+}
+
+// shiftCovers — попадает ли окно [start, end) целиком в смену на этот день.
+func shiftCovers(ctx context.Context, tx pgx.Tx, pointID string, start, end time.Time, loc *time.Location) (bool, error) {
+	s, e := start.In(loc), end.In(loc)
+	endHM := e.Format("15:04")
+	if e.Hour() == 0 && e.Minute() == 0 {
+		endHM = "24:00" // полночь следующего дня в терминах локального дня смены
+	}
+	var ok bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM barista_shifts
+			WHERE point_id = $1
+			  AND work_date = $2::date
+			  AND starts_at <= $3::time
+			  AND ends_at >= $4::time
+		)`,
+		pointID, s.Format("2006-01-02"), s.Format("15:04"), endHM,
+	).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("points: shift covers: %w", err)
+	}
+	return ok, nil
 }
 
 // pointConfigTx — конфиг и таймзона точки внутри транзакции (создание заказа).
@@ -474,10 +568,22 @@ func capacityWithLocation(raw []byte, tz string) (CapacityConfig, *time.Location
 	return parseCapacity(raw), loc, nil
 }
 
+// scheduleInfo — что график бариста говорит про точку прямо сейчас.
+// managed=false — у точки ещё нет ни одной смены: работаем по часам, как раньше.
+type scheduleInfo struct {
+	managed   bool
+	onShift   bool
+	nextShift string // HH:MM ближайшей смены сегодня, если она ещё впереди
+}
+
 // openState — открыта ли точка в момент now (в её таймзоне). Если закрыта,
 // возвращает, когда откроется, и признак «это перерыв», чтобы гость видел
 // «перерыв до 14:30», а не «закрыто».
-func openState(capacity CapacityConfig, tz string, now time.Time) (open bool, opensAt string, onBreak bool) {
+func openState(capacity CapacityConfig, tz string, now time.Time, schedArgs ...scheduleInfo) (open bool, opensAt string, onBreak bool) {
+	sched := scheduleInfo{}
+	if len(schedArgs) > 0 {
+		sched = schedArgs[0]
+	}
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
 		return false, capacity.WorkStart, false
@@ -490,6 +596,10 @@ func openState(capacity CapacityConfig, tz string, now time.Time) (open bool, op
 	minutes := local.Hour()*60 + local.Minute()
 	if !work.contains(minutes) {
 		return false, capacity.WorkStart, false
+	}
+	// Точка с графиком открыта гостям только когда на ней есть бариста.
+	if sched.managed && !sched.onShift {
+		return false, sched.nextShift, false
 	}
 	for _, b := range breakRanges(capacity) {
 		if newDayRange(b.start, b.end).contains(minutes) {

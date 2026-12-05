@@ -884,6 +884,132 @@ p {
   border-radius: 6px;
 }
 
+/* График бариста: месяц, дни со сменами и форма добавления. */
+.schedule {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px dashed var(--line);
+  border-radius: 14px;
+  background: var(--cream);
+}
+
+.schedule__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.schedule__weekdays,
+.schedule__grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+}
+
+.schedule__weekdays span {
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.schedule__empty {
+  min-height: 44px;
+}
+
+.schedule__day {
+  position: relative;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--espresso);
+  font: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.schedule__day:hover {
+  border-color: var(--accent-2);
+}
+
+.schedule__day.is-today {
+  box-shadow: inset 0 0 0 2px var(--accent-2);
+}
+
+.schedule__day.is-selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.schedule__count {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent-2);
+  color: #fff;
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.schedule__day.is-selected .schedule__count {
+  background: #fff;
+  color: var(--accent);
+}
+
+.schedule__panel {
+  margin-top: 18px;
+}
+
+.schedule__panel h4 {
+  margin: 0 0 8px;
+  font-family: var(--font);
+  font-size: 15px;
+}
+
+.schedule__shifts {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.schedule__shifts li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.schedule__shifts li span {
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .schedule__weekdays,
+  .schedule__grid {
+    gap: 4px;
+  }
+
+  .schedule__day {
+    min-height: 38px;
+    font-size: 14px;
+  }
+}
+
 .owner__menu {
   width: 100%;
   margin-top: 14px;

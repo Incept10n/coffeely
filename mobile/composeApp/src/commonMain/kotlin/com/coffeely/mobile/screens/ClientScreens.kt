@@ -981,6 +981,14 @@ private fun OrdersScreen(api: ApiClient, onBack: () -> Unit, onOpen: (OrderDto) 
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             }
+                            if (o.status == "utilized") {
+                                Text(
+                                    "не забрали вовремя — заказ утилизирован",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                             if (o.status == "paid") {
                                 Text(
                                     if (o.accept_in_seconds > 0) {
@@ -998,7 +1006,7 @@ private fun OrdersScreen(api: ApiClient, onBack: () -> Unit, onOpen: (OrderDto) 
                                         "заберите в течение $PICKUP_WINDOW_MINUTES минут · " +
                                             "осталось ${pickupCountdown(o.pickup_seconds_left)}"
                                     } else {
-                                        "окно выдачи истекло — заказ может быть утилизирован"
+                                        "окно выдачи истекло — заказ будет утилизирован"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium,
@@ -1098,16 +1106,20 @@ private fun OrderStatusScreen(
                     "ready" -> "Кофе готов"
                     "given_out" -> "Заказ выдан"
                     "cancelled" -> "Заказ отменён"
+                    "utilized" -> "Заказ утилизирован"
                     else -> "Готовим ваш кофе"
                 },
                 style = MaterialTheme.typography.headlineSmall,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                if (current.status == "ready" || current.status == "given_out") {
-                    "Заберите на стойке: заказ №${current.number}"
-                } else {
-                    "Заказ будет примерно готов к ${hhmm(current.pickup_slot_start)}"
+                when {
+                    current.status == "utilized" ->
+                        "Вы не забрали заказ в течение $PICKUP_WINDOW_MINUTES минут — " +
+                            "он утилизирован."
+                    current.status == "ready" || current.status == "given_out" ->
+                        "Заберите на стойке: заказ №${current.number}"
+                    else -> "Заказ будет примерно готов к ${hhmm(current.pickup_slot_start)}"
                 },
                 style = MaterialTheme.typography.titleLarge,
             )
@@ -1269,7 +1281,7 @@ private fun PickupWindowNotice(
                         val until = if (deadline.isNotBlank()) " · до ${hhmm(deadline)}" else ""
                         "Осталось ${pickupCountdown(secondsLeft)}$until"
                     } else {
-                        "Время выдачи истекло — заказ может быть утилизирован."
+                        "Время выдачи истекло — заказ будет утилизирован."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold,
@@ -1314,6 +1326,7 @@ private fun StatusBadge(status: String) {
         "in_production" -> Color(0xFF1565C0)
         "given_out" -> MaterialTheme.colorScheme.onSurfaceVariant
         "cancelled" -> MaterialTheme.colorScheme.error
+        "utilized" -> Color(0xFFB3261E)
         else -> Color(0xFF6D4C41)
     }
     Box(
@@ -1328,6 +1341,6 @@ private fun StatusBadge(status: String) {
 private fun progressOf(status: String): Float = when (status) {
     "created", "paid" -> 0.15f
     "in_production" -> 0.55f
-    "ready", "given_out" -> 1f
+    "ready", "given_out", "utilized" -> 1f
     else -> 0f
 }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -45,6 +46,7 @@ fun LegalGate(api: ApiClient, content: @Composable () -> Unit) {
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var agreed by remember { mutableStateOf(false) }
     var openDoc by remember { mutableStateOf<LegalDocumentDto?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -78,6 +80,7 @@ fun LegalGate(api: ApiClient, content: @Composable () -> Unit) {
     }
 
     val pending = status?.pending.orEmpty()
+    val firstConsent = status?.accepted.isNullOrEmpty()
     when {
         loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
@@ -94,10 +97,17 @@ fun LegalGate(api: ApiClient, content: @Composable () -> Unit) {
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Обновились документы", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "Мы изменили условия использования. Откройте документы и примите " +
-                        "актуальные редакции, чтобы продолжить.",
+                    if (firstConsent) "Согласие с документами" else "Обновились документы",
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Text(
+                    if (firstConsent) {
+                        "Чтобы пользоваться приложением, прочитайте и примите документы."
+                    } else {
+                        "Мы изменили условия использования. Откройте документы и примите " +
+                            "актуальные редакции, чтобы продолжить."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 pending.forEach { doc ->
@@ -119,13 +129,30 @@ fun LegalGate(api: ApiClient, content: @Composable () -> Unit) {
                         }
                     }
                 }
+                // Явное согласие: без галочки кнопка не активна. Тексты
+                // документов открываются выше отдельными кнопками.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = agreed, onCheckedChange = { agreed = it })
+                    Text(
+                        "Согласен с обработкой персональных данных и публичной " +
+                            "офертой для клиентов",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 if (busy) {
                     CircularProgressIndicator()
                 } else {
-                    Button(onClick = ::accept, modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = ::accept,
+                        enabled = agreed,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text("Принимаю и продолжаю")
                     }
                 }

@@ -10,16 +10,18 @@ import (
 	"github.com/Incept10n/coffeely/backend/internal/auth"
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
 	"github.com/Incept10n/coffeely/backend/internal/securebox"
+	"github.com/Incept10n/coffeely/backend/internal/shifts"
 )
 
 // Handlers — эндпоинты кабинета владельца.
 type Handlers struct {
-	store *Store
-	box   *securebox.Box
+	store  *Store
+	box    *securebox.Box
+	shifts *shifts.Store
 }
 
-func NewHandlers(store *Store, box *securebox.Box) *Handlers {
-	return &Handlers{store: store, box: box}
+func NewHandlers(store *Store, box *securebox.Box, shiftStore *shifts.Store) *Handlers {
+	return &Handlers{store: store, box: box, shifts: shiftStore}
 }
 
 // RequireOwner — authenticate + роль owner. Админка существует только на сайте:
@@ -731,4 +733,64 @@ func (h *Handlers) decryptPassword(b *Barista) {
 	if pw, err := h.box.Decrypt(b.PasswordEnc); err == nil {
 		b.Password = pw
 	}
+}
+
+// GET /admin/baristas/{id}/shifts?from=YYYY-MM-DD&to=YYYY-MM-DD — график
+// баристы за месяц. График — единственное место, где задаётся, на какой
+// точке бариста работает в конкретный день.
+func (h *Handlers) ListShifts(w http.ResponseWriter, r *http.Request) {
+	session, ok := auth.FromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, httpx.ErrUnauthorized)
+		return
+	}
+	list, err := h.shifts.ListForOwner(r.Context(), session.UserID, r.PathValue("id"),
+		r.URL.Query().Get("from"), r.URL.Query().Get("to"))
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"shifts": list})
+}
+
+type createShiftRequest struct {
+	PointID  string `json:"point_id"`
+	WorkDate string `json:"work_date"`
+	StartsAt string `json:"starts_at"`
+	EndsAt   string `json:"ends_at"`
+}
+
+// POST /admin/baristas/{id}/shifts — добавить смену в график.
+func (h *Handlers) CreateShift(w http.ResponseWriter, r *http.Request) {
+	session, ok := auth.FromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, httpx.ErrUnauthorized)
+		return
+	}
+	req, err := httpx.ReadJSON[createShiftRequest](r)
+	if err != nil {
+		httpx.WriteError(w, httpx.ErrBadRequest)
+		return
+	}
+	shift, err := h.shifts.Create(r.Context(), session.UserID, r.PathValue("id"),
+		req.PointID, req.WorkDate, req.StartsAt, req.EndsAt)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, shift)
+}
+
+// DELETE /admin/shifts/{id} — убрать смену из графика.
+func (h *Handlers) DeleteShift(w http.ResponseWriter, r *http.Request) {
+	session, ok := auth.FromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, httpx.ErrUnauthorized)
+		return
+	}
+	if err := h.shifts.Delete(r.Context(), session.UserID, r.PathValue("id")); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

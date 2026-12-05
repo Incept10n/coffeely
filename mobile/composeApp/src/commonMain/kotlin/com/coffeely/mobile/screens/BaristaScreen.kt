@@ -15,6 +15,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,20 +25,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -53,6 +60,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.coffeely.mobile.api.ApiClient
+import com.coffeely.mobile.api.BaristaPointDto
+import com.coffeely.mobile.api.BaristaShiftDto
 import com.coffeely.mobile.api.QueueEntryDto
 import com.coffeely.mobile.api.hhmm
 import com.coffeely.mobile.api.statusKdsRu
@@ -75,18 +84,43 @@ private val KdsShape = RoundedCornerShape(18.dp)
 @Composable
 fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
     var entries by remember { mutableStateOf<List<QueueEntryDto>>(emptyList()) }
+    var points by remember { mutableStateOf<List<BaristaPointDto>>(emptyList()) }
     var pointId by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     var cancelCandidate by remember { mutableStateOf<QueueEntryDto?>(null) }
     var cancelEnabled by remember { mutableStateOf(false) }
+    var showSchedule by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
+    // Точки на сегодня приходят из графика. Если бариста работает на двух
+    // точках в один день, он выбирает активную вручную; сервер проверяет,
+    // что точка действительно в его смене.
+    suspend fun loadPoints() {
+        api.baristaPoints().fold(
+            { resp ->
+                points = resp.points
+                val current = pointId
+                pointId = if (current != null && resp.points.any { it.id == current }) {
+                    current
+                } else {
+                    resp.points.firstOrNull()?.id
+                }
+            },
+            { error = it.message },
+        )
+    }
+
     suspend fun refresh() {
-        api.queue().fold(
+        val pid = pointId
+        if (pid == null) {
+            entries = emptyList()
+            cancelEnabled = false
+            return
+        }
+        api.queue(pid).fold(
             {
                 entries = it.orders
-                pointId = it.point_id
                 cancelEnabled = it.cancel_enabled
                 error = null
             },
@@ -98,21 +132,34 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
         if (refreshing) return
         scope.launch {
             refreshing = true
+            loadPoints()
             refresh()
             delay(500)
             refreshing = false
         }
     }
 
-    // Realtime: подписка на канал точки; при обрыве — переподключение через 2 с.
+    fun selectPoint(id: String) {
+        if (id == pointId) return
+        pointId = id
+        entries = emptyList()
+        scope.launch { refresh() }
+    }
+
+    // Раз в минуту перечитываем график: смена могла начаться/закончиться,
+    // а точка — смениться.
     LaunchedEffect(Unit) {
         while (true) {
+            loadPoints()
             refresh()
-            val pid = pointId
-            if (pid == null) {
-                delay(5000)
-                continue
-            }
+            delay(60_000)
+        }
+    }
+
+    // Realtime: подписка на канал выбранной точки; при обрыве — через 2 с.
+    LaunchedEffect(pointId) {
+        val pid = pointId ?: return@LaunchedEffect
+        while (true) {
             runCatching {
                 api.pointEvents(pid).collect { refresh() }
             }
@@ -142,7 +189,9 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
     val fresh = entries.filter { it.status == "paid" }
     val cooking = entries.filter { it.status == "in_production" }
     val readyList = entries.filter { it.status == "ready" }
-    val archive = entries.filter { it.status == "given_out" || it.status == "cancelled" }
+    val archive = entries.filter {
+        it.status == "given_out" || it.status == "cancelled" || it.status == "utilized"
+    }
 
     // Пульс категории «новые»: один общий на всю борду.
     val pulse = if (fresh.isEmpty()) 1f else rememberNewPulse()
@@ -171,6 +220,15 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
                 item {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
+            }
+
+            item {
+                KdsPointBar(
+                    points = points,
+                    selectedId = pointId,
+                    onSelect = ::selectPoint,
+                    onOpenSchedule = { showSchedule = true },
+                )
             }
 
             item {
@@ -220,7 +278,76 @@ fun BaristaScreen(api: ApiClient, onLogout: () -> Unit) {
             },
         )
     }
+
+    if (showSchedule) {
+        BaristaScheduleDialog(api = api, onClose = { showSchedule = false })
+    }
 }
+
+// Месячный график бариста: где и в какие часы он работает. Данные отдаёт
+// владелец из кабинета; пустой месяц — смен нет.
+@Composable
+private fun BaristaScheduleDialog(api: ApiClient, onClose: () -> Unit) {
+    var shifts by remember { mutableStateOf<List<BaristaShiftDto>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        api.baristaShifts().fold(
+            { shifts = it.shifts; error = null },
+            { error = it.message },
+        )
+        loading = false
+    }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Мои смены") },
+        text = {
+            Column(
+                Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                when {
+                    loading -> CircularProgressIndicator()
+                    shifts.isEmpty() -> Text("На этот месяц смен нет.")
+                    else -> shifts.forEach { shift ->
+                        Text(
+                            "${ruDate(shift.work_date)} · ${shift.point_title}",
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            "${shift.starts_at}–${shift.ends_at}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+                error?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onClose) { Text("Закрыть") }
+        },
+    )
+}
+
+// YYYY-MM-DD → DD.MM.YYYY для человеческого списка смен.
+private fun ruDate(iso: String): String =
+    if (iso.length == 10) {
+        "${iso.substring(8, 10)}.${iso.substring(5, 7)}.${iso.substring(0, 4)}"
+    } else {
+        iso
+    }
 
 @Composable
 private fun CancelOrderDialog(
@@ -287,6 +414,87 @@ private fun rememberNewPulse(): Float {
     return alpha
 }
 
+// KdsPointBar — точка (или несколько точек) сегодняшней смены. График может
+// вести баристу на разные точки; активную он выбирает сам, сервер проверяет
+// доступ по смене.
+@Composable
+private fun KdsPointBar(
+    points: List<BaristaPointDto>,
+    selectedId: String?,
+    onSelect: (String) -> Unit,
+    onOpenSchedule: () -> Unit,
+) {
+    if (points.isEmpty()) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = KdsShape,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Column(Modifier.padding(14.dp)) {
+                Text("На сегодня смен нет", fontWeight = FontWeight.Bold)
+                Text(
+                    "Владелец задаёт график в кабинете. Если вы должны работать — " +
+                        "попросите добавить смену на сегодня.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = onOpenSchedule) { Text("Мои смены") }
+            }
+        }
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (points.size > 1) "Точка смены — выберите, где работаете" else "Ваша смена",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onOpenSchedule) { Text("Мои смены") }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            points.forEach { point ->
+                val selected = point.id == selectedId
+                Surface(
+                    modifier = Modifier.clickable { onSelect(point.id) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    contentColor = if (selected) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                ) {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Text(
+                            point.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (point.shift_start.isNotBlank() && point.shift_end.isNotBlank()) {
+                            Text(
+                                "${point.shift_start}–${point.shift_end}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // KdsSectionHeader — заголовок категории с количеством и светящейся меткой.
 @Composable
 private fun KdsSectionHeader(
@@ -324,9 +532,12 @@ private fun KdsCard(
     cancelEnabled: Boolean,
     onCancel: (QueueEntryDto) -> Unit,
 ) {
-    val closed = entry.status == "given_out" || entry.status == "cancelled"
+    val closed = entry.status in setOf("given_out", "cancelled", "utilized")
+    // «Отменить» — только пока окно выдачи не истекло. После истечения это уже
+    // утилизация: отдельное действие, без диалога причины.
     val canCancel = entry.status in setOf("paid", "in_production", "ready") &&
-        (cancelEnabled || (entry.status == "ready" && entry.pickup_seconds_left <= 0))
+        cancelEnabled && (entry.status != "ready" || entry.pickup_seconds_left > 0)
+    val canUtilize = entry.status == "ready" && entry.pickup_seconds_left <= 0
     val accent = when (entry.status) {
         "paid" -> KdsNew
         "in_production" -> KdsCooking
@@ -419,36 +630,59 @@ private fun KdsCard(
             }
             Spacer(Modifier.height(10.dp))
             when (entry.status) {
-                "paid" -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onAct(entry, "in_production") }, Modifier.weight(1f)) {
+                "paid" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onAct(entry, "in_production") }, Modifier.fillMaxWidth()) {
                         Text("Взять в работу")
                     }
                     if (canCancel) {
                         TextButton(onClick = { onCancel(entry) }) { Text("Отменить") }
                     }
                 }
-                "in_production" -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onAct(entry, "ready") }, Modifier.weight(1f)) {
+                "in_production" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onAct(entry, "ready") }, Modifier.fillMaxWidth()) {
                         Text("Готов")
                     }
-                    // Ошибочно нажатый «Готов» возвращает заказ в работу.
-                    TextButton(onClick = { onAct(entry, "paid") }) { Text("← Вернуть") }
-                    if (canCancel) {
-                        TextButton(onClick = { onCancel(entry) }) { Text("Отменить") }
-                    }
-                }
-                "ready" -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onAct(entry, "given_out") }, Modifier.weight(1f)) {
-                        Text("Выдан")
-                    }
-                    TextButton(onClick = { onAct(entry, "in_production") }) { Text("← Вернуть") }
-                    if (canCancel) {
-                        TextButton(onClick = { onCancel(entry) }) {
-                            Text(if (entry.pickup_seconds_left > 0) "Отменить" else "Утилизировать")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Ошибочно нажатый «Готов» возвращает заказ в работу.
+                        TextButton(onClick = { onAct(entry, "paid") }) { Text("← Вернуть") }
+                        if (canCancel) {
+                            TextButton(onClick = { onCancel(entry) }) { Text("Отменить") }
                         }
                     }
                 }
-                "given_out" -> TextButton(onClick = { onAct(entry, "ready") }) {
+                "ready" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Главная кнопка всегда на всю ширину: раньше «Выдан» делил
+                    // строку с «Вернуть» и «Утилизировать» и сжимался в кашу.
+                    Button(onClick = { onAct(entry, "given_out") }, Modifier.fillMaxWidth()) {
+                        Text("Выдан")
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(
+                            onClick = { onAct(entry, "in_production") },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("← Вернуть")
+                        }
+                        when {
+                            canUtilize -> TextButton(
+                                onClick = { onAct(entry, "utilized") },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Утилизировать", color = MaterialTheme.colorScheme.error)
+                            }
+                            canCancel -> TextButton(
+                                onClick = { onCancel(entry) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Отменить")
+                            }
+                        }
+                    }
+                }
+                "given_out", "utilized" -> TextButton(onClick = { onAct(entry, "ready") }) {
                     Text("← Вернуть к выдаче")
                 }
                 "cancelled" -> TextButton(onClick = { onAct(entry, "paid") }) {

@@ -133,7 +133,22 @@ class ApiClient(baseUrl: String = platformApiBaseUrl()) {
 
     // --- бариста (KDS) ---
 
-    suspend fun queue(): Result<QueueResponse> = runCatching { getJson("/barista/queue") }
+    // Точки, где бариста работает сегодня (по графику), и сам график.
+    suspend fun baristaPoints(): Result<BaristaPointsResponse> =
+        runCatching { getJson("/barista/points") }
+
+    // Пустой диапазон — текущий месяц (сервер подставляет сам).
+    suspend fun baristaShifts(from: String = "", to: String = ""): Result<BaristaShiftsResponse> =
+        runCatching {
+            val suffix = if (from.isBlank() || to.isBlank()) "" else "?from=$from&to=$to"
+            getJson("/barista/shifts$suffix")
+        }
+
+    // point_id необязателен: без него сервер берёт первую доступную точку.
+    suspend fun queue(pointId: String? = null): Result<QueueResponse> = runCatching {
+        val suffix = if (pointId.isNullOrBlank()) "" else "?point_id=$pointId"
+        getJson("/barista/queue$suffix")
+    }
 
     // Realtime-канал точки (WebSocket): новые заказы и смены статусов без поллинга.
     // Поток завершается при обрыве; вызывающий переподключается.

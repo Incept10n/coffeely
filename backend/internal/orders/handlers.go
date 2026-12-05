@@ -13,6 +13,7 @@ import (
 
 	"github.com/Incept10n/coffeely/backend/internal/auth"
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
+	"github.com/Incept10n/coffeely/backend/internal/shifts"
 )
 
 // Hub — realtime v1: подписки по точке (позже Centrifugo).
@@ -65,12 +66,13 @@ func (h *Hub) Publish(pointID string, event any) {
 
 // Handlers — HTTP-хендлеры заказов (клиент) и KDS (бариста).
 type Handlers struct {
-	store *Store
-	hub   *Hub
+	store  *Store
+	hub    *Hub
+	shifts *shifts.Store
 }
 
-func NewHandlers(store *Store, hub *Hub) *Handlers {
-	return &Handlers{store: store, hub: hub}
+func NewHandlers(store *Store, hub *Hub, shiftStore *shifts.Store) *Handlers {
+	return &Handlers{store: store, hub: hub, shifts: shiftStore}
 }
 
 // --- клиент (v1; движок ёмкости и отмена — M4) ---
@@ -177,17 +179,69 @@ type QueueEntry struct {
 	Urgency       string `json:"urgency"` // "later" | "soon" | "now" | "overdue"
 }
 
-// GET /barista/queue — активные заказы точки баристы.
+// GET /barista/points — точки, где бариста работает сегодня (по графику);
+// если графика на сегодня нет — основная точка аккаунта.
+func (h *Handlers) Points(w http.ResponseWriter, r *http.Request) {
+	session, ok := auth.FromContext(r.Context())
+	if !ok || session.Role != "barista" {
+		httpx.WriteError(w, httpx.ErrForbidden)
+		return
+	}
+	list, err := h.shifts.AccessiblePoints(r.Context(), session.UserID, time.Now())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"points": list})
+}
+
+// GET /barista/shifts?from=YYYY-MM-DD&to=YYYY-MM-DD — собственный график.
+func (h *Handlers) Shifts(w http.ResponseWriter, r *http.Request) {
+	session, ok := auth.FromContext(r.Context())
+	if !ok || session.Role != "barista" {
+		httpx.WriteError(w, httpx.ErrForbidden)
+		return
+	}
+	list, err := h.shifts.ListForBarista(r.Context(), session.UserID,
+		r.URL.Query().Get("from"), r.URL.Query().Get("to"))
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"shifts": list})
+}
+
+// GET /barista/queue?point_id=... — активные заказы точки баристы. Без
+// point_id берётся первая доступная сегодня точка; с point_id сервер
+// проверяет, что бариста действительно на этой точке по графику.
 func (h *Handlers) Queue(w http.ResponseWriter, r *http.Request) {
 	session, ok := auth.FromContext(r.Context())
 	if !ok || session.Role != "barista" {
 		httpx.WriteError(w, httpx.ErrForbidden)
 		return
 	}
-	pointID, err := h.store.PointOfBarista(r.Context(), session.UserID)
+	available, err := h.shifts.AccessiblePoints(r.Context(), session.UserID, time.Now())
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
+	}
+	pointID := r.URL.Query().Get("point_id")
+	if pointID == "" {
+		if len(available) == 0 {
+			httpx.WriteError(w, ErrNoShift)
+			return
+		}
+		pointID = available[0].ID
+	} else {
+		allowed, err := h.shifts.CanWorkAt(r.Context(), session.UserID, pointID, time.Now())
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		if !allowed {
+			httpx.WriteError(w, ErrForbiddenPoint)
+			return
+		}
 	}
 	orders, err := h.store.QueueOfPoint(r.Context(), pointID)
 	if err != nil {
@@ -256,11 +310,6 @@ func (h *Handlers) SetStatus(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.ErrForbidden)
 		return
 	}
-	pointID, err := h.store.PointOfBarista(r.Context(), session.UserID)
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
 	req, err := httpx.ReadJSON[statusRequest](r)
 	if err != nil {
 		httpx.WriteError(w, httpx.ErrBadRequest)
@@ -272,8 +321,13 @@ func (h *Handlers) SetStatus(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if order.PointID != pointID {
-		httpx.WriteError(w, ErrForbiddenOrder)
+	allowed, err := h.shifts.CanWorkAt(r.Context(), session.UserID, order.PointID, time.Now())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !allowed {
+		httpx.WriteError(w, ErrForbiddenPoint)
 		return
 	}
 
@@ -283,7 +337,7 @@ func (h *Handlers) SetStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event := json.RawMessage(jsonRaw(map[string]any{"type": "order_status", "order": updated}))
-	h.hub.Publish(pointID, event)
+	h.hub.Publish(order.PointID, event)
 	h.hub.Publish(UserChannel(updated.ClientID), event)
 	httpx.WriteJSON(w, http.StatusOK, updated)
 }
@@ -295,10 +349,28 @@ func (h *Handlers) Metrics(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.ErrForbidden)
 		return
 	}
-	pointID, err := h.store.PointOfBarista(r.Context(), session.UserID)
+	available, err := h.shifts.AccessiblePoints(r.Context(), session.UserID, time.Now())
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
+	}
+	pointID := r.URL.Query().Get("point_id")
+	if pointID == "" {
+		if len(available) == 0 {
+			httpx.WriteError(w, ErrNoShift)
+			return
+		}
+		pointID = available[0].ID
+	} else {
+		allowed, err := h.shifts.CanWorkAt(r.Context(), session.UserID, pointID, time.Now())
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		if !allowed {
+			httpx.WriteError(w, ErrForbiddenPoint)
+			return
+		}
 	}
 	day := time.Now()
 	if q := r.URL.Query().Get("day"); q != "" {
@@ -333,9 +405,9 @@ func (h *Handlers) PointWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pointID := r.PathValue("id")
-	ownPoint, err := h.store.PointOfBarista(r.Context(), session.UserID)
-	if err != nil || ownPoint != pointID {
-		httpx.WriteError(w, ErrForbiddenOrder)
+	allowed, err := h.shifts.CanWorkAt(r.Context(), session.UserID, pointID, time.Now())
+	if err != nil || !allowed {
+		httpx.WriteError(w, ErrForbiddenPoint)
 		return
 	}
 
