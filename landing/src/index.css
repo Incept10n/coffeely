@@ -1493,6 +1493,16 @@ p {
   font-variant-numeric: tabular-nums;
 }
 
+.admin__bar-value {
+  margin-bottom: 2px;
+  font-size: 10px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--espresso);
+  text-align: center;
+  white-space: nowrap;
+}
+
 .admin__bar {
   background: var(--espresso);
   border-radius: 5px 5px 0 0;

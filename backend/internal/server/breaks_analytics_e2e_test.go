@@ -158,6 +158,19 @@ func TestLegalAcceptanceAndAdminAnalyticsE2E(t *testing.T) {
 	if dailyOrders < 2 {
 		t.Fatalf("owner analytics: daily не содержит заказов: %v", resp["daily"])
 	}
+	// Рейтинг барист: заказ, выданный баристой, должен быть приписан ему по
+	// событию given_out — иначе в CSV не будет «кто больше продал».
+	baristas, _ := resp["baristas"].([]any)
+	if len(baristas) == 0 {
+		t.Fatalf("owner analytics: пустой рейтинг барист: %v", resp["baristas"])
+	}
+	sold := baristas[0].(map[string]any)
+	if orders, _ := sold["orders"].(float64); orders < 1 {
+		t.Fatalf("owner analytics: у баристы нет выданных заказов: %v", sold)
+	}
+	if revenue, _ := sold["revenue_minor"].(float64); revenue < 1 {
+		t.Fatalf("owner analytics: у баристы нет выручки: %v", sold)
+	}
 
 	// Внутренняя админка: причины отмен и согласия.
 	status, resp = doSecretJSON(t, e, "GET", "/internal/admin/analytics?days=30")

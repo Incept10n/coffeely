@@ -2860,6 +2860,13 @@ type OAPoint = {
 type OABucket = { key: number; orders: number };
 type OATopItem = { title: string; qty: number; revenue_minor: number };
 type OACancelReason = { reason: string; count: number };
+type OABarista = {
+  id: string;
+  name: string;
+  orders: number;
+  revenue_minor: number;
+  cancelled: number;
+};
 
 type OwnerAnalyticsData = {
   window: OAWindow;
@@ -2870,6 +2877,7 @@ type OwnerAnalyticsData = {
   weekdays: OABucket[];
   top_items: OATopItem[];
   cancel_reasons: OACancelReason[];
+  baristas: OABarista[];
   points_on_break: number;
 };
 
@@ -2897,7 +2905,7 @@ type OwnerBarItem = { id: string; value: number; label?: string; title: string }
 
 function OwnerBars({ items }: { items: OwnerBarItem[] }) {
   const max = Math.max(1, ...items.map((i) => i.value));
-  const chartHeight = 132;
+  const chartHeight = 120;
   const dense = items.length > 40;
   return (
     <div className="admin__chart">
@@ -2907,8 +2915,11 @@ function OwnerBars({ items }: { items: OwnerBarItem[] }) {
             className="admin__bar-wrap"
             key={it.id}
             title={it.title}
-            style={dense ? { minWidth: 8 } : undefined}
+            style={dense ? { minWidth: 20 } : undefined}
           >
+            {it.value > 0 && (
+              <span className="admin__bar-value">{oaNum.format(it.value)}</span>
+            )}
             <div
               className={`admin__bar${it.value === 0 ? " admin__bar--zero" : ""}`}
               style={{
@@ -2920,7 +2931,9 @@ function OwnerBars({ items }: { items: OwnerBarItem[] }) {
         ))}
       </div>
       <p className="admin__chart-readout">
-        {items.length === 0 ? "Нет данных за период" : `максимум: ${max}`}
+        {items.length === 0
+          ? "Нет данных за период"
+          : `максимум: ${oaNum.format(max)}`}
       </p>
     </div>
   );
@@ -3016,6 +3029,9 @@ function OwnerAnalytics() {
   }
 
   const t = data?.totals;
+  // Старый backend без рейтинга барист не должен ломать страницу во время
+  // последовательного деплоя backend/frontend.
+  const baristas = data?.baristas ?? [];
 
   // Отчёты собираются из уже загруженной аналитики: у владельца нет отдельного
   // BI, но выгрузку в Excel он должен получать так же, как внутренняя админка.
@@ -3055,6 +3071,12 @@ function OwnerAnalytics() {
         p.on_time_pct, p.active_orders, p.overdue_now, p.on_break ? "да" : "нет",
       ]),
       [],
+      ["Бариста"],
+      ["Бариста", "Выдано заказов", "Выручка, ₽", "Отменено"],
+      ...baristas.map((b) => [
+        b.name, b.orders, Math.round(b.revenue_minor / 100), b.cancelled,
+      ]),
+      [],
       ["Топ позиций"],
       ["Позиция", "Штук", "Выручка, ₽"],
       ...data.top_items.map((i) => [i.title, i.qty, Math.round(i.revenue_minor / 100)]),
@@ -3064,30 +3086,6 @@ function OwnerAnalytics() {
       ...data.cancel_reasons.map((r) => [r.reason, r.count]),
     ];
     ownerDownloadCsv(`coffeely-report-${data.window.to}.csv`, rows);
-  }
-
-  function exportDaily() {
-    if (!data) return;
-    ownerDownloadCsv(`coffeely-orders-by-day-${data.window.to}.csv`, [
-      ["Дата", "Заказы", "Выдано", "Отменено", "Утилизировано", "Выручка, ₽"],
-      ...data.daily.map((d) => [
-        d.date, d.orders, d.given_out, d.cancelled, d.utilized,
-        Math.round(d.revenue_minor / 100),
-      ]),
-    ]);
-  }
-
-  function exportPoints() {
-    if (!data) return;
-    ownerDownloadCsv(`coffeely-points-${data.window.to}.csv`, [
-      ["Точка", "Адрес", "Заказы", "Выдано", "Отменено", "Утилизировано",
-        "Выручка, ₽", "Средний чек, ₽", "Дедлайн, %", "В работе", "Просрочено", "На перерыве"],
-      ...data.points.map((p) => [
-        p.title, p.address, p.orders, p.given_out, p.cancelled, p.utilized,
-        Math.round(p.revenue_minor / 100), Math.round(p.aov_minor / 100),
-        p.on_time_pct, p.active_orders, p.overdue_now, p.on_break ? "да" : "нет",
-      ]),
-    ]);
   }
 
   return (
@@ -3127,23 +3125,10 @@ function OwnerAnalytics() {
           <button type="button" className="button" onClick={exportAll} disabled={!data}>
             Скачать отчёт CSV
           </button>
-          <button
-            type="button"
-            className="button button--ghost"
-            onClick={exportDaily}
-            disabled={!data}
-          >
-            Заказы по дням
-          </button>
-          <button
-            type="button"
-            className="button button--ghost"
-            onClick={exportPoints}
-            disabled={!data}
-          >
-            Точки
-          </button>
         </div>
+        <p className="owner__hint">
+          В отчёте: сводка, заказы по дням, точки, бариста, топ позиций и причины отмен.
+        </p>
         {error && <p className="owner__error">{error}</p>}
         {!data && <p className="owner__hint">Загружаем аналитику…</p>}
       </section>
@@ -3274,6 +3259,40 @@ function OwnerAnalytics() {
                 </tbody>
               </table>
             </div>
+          </section>
+
+          <section className="admin__panel">
+            <div className="admin__panel-head">
+              <h2 className="admin__panel-title">Бариста</h2>
+              <span className="admin__panel-hint">кто сколько выдал за период</span>
+            </div>
+            <table className="admin__table admin__table--compact">
+              <thead>
+                <tr>
+                  <th>Бариста</th>
+                  <th className="num">Выдано</th>
+                  <th className="num">Выручка</th>
+                  <th className="num">Отменено</th>
+                </tr>
+              </thead>
+              <tbody>
+                {baristas.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="muted">
+                      Бариста пока нет.
+                    </td>
+                  </tr>
+                )}
+                {baristas.map((b) => (
+                  <tr key={b.id}>
+                    <td>{b.name}</td>
+                    <td className="num">{oaNum.format(b.orders)}</td>
+                    <td className="num">{oaMoney(b.revenue_minor)}</td>
+                    <td className="num">{oaNum.format(b.cancelled)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </section>
 
           <section className="admin__panels">

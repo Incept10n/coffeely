@@ -94,6 +94,16 @@ type OwnerCancelReason struct {
 	Count  int64  `json:"count"`
 }
 
+// OwnerBarista — вклад баристы за период: кто выдал больше заказов и на какую
+// сумму. Приписываем заказ баристе по событию given_out (кто отдал гостю).
+type OwnerBarista struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Orders       int64  `json:"orders"`
+	RevenueMinor int64  `json:"revenue_minor"`
+	Cancelled    int64  `json:"cancelled"`
+}
+
 // OwnerAnalytics — полный отчёт владельца.
 type OwnerAnalytics struct {
 	Window        OwnerWindow         `json:"window"`
@@ -104,6 +114,7 @@ type OwnerAnalytics struct {
 	Weekdays      []OwnerBucket       `json:"weekdays"`
 	TopItems      []OwnerTopItem      `json:"top_items"`
 	CancelReasons []OwnerCancelReason `json:"cancel_reasons"`
+	Baristas      []OwnerBarista      `json:"baristas"`
 	PointsOnBreak int64               `json:"points_on_break"`
 }
 
@@ -236,6 +247,9 @@ func (s *Store) OwnerAnalytics(ctx context.Context, ownerID string, days int, no
 		return a, err
 	}
 	if a.CancelReasons, err = s.ownerCancelReasons(ctx, ownerID, from); err != nil {
+		return a, err
+	}
+	if a.Baristas, err = s.ownerBaristas(ctx, ownerID, from); err != nil {
 		return a, err
 	}
 	err = s.pool.QueryRow(ctx, `
@@ -472,6 +486,64 @@ func (s *Store) ownerCancelReasons(ctx context.Context, ownerID string, from tim
 			return nil, fmt.Errorf("admin analytics: cancel reason scan: %w", err)
 		}
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ownerBaristas — рейтинг барист: сколько заказов каждый выдал и на какую
+// сумму. Заказ приписывается автору события given_out (кто отдал гостю).
+// Если бариста нет среди продавцов, но аккаунт принадлежит владельцу, он всё
+// равно попадает в список с нулями — чтобы владелец видел всю команду.
+func (s *Store) ownerBaristas(ctx context.Context, ownerID string, from time.Time) ([]OwnerBarista, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH outs AS (
+			SELECT DISTINCT ON (ev.order_id) ev.order_id, ev.actor_id
+			FROM order_events ev
+			JOIN orders o ON o.id = ev.order_id
+			JOIN points p ON p.id = o.point_id
+			WHERE ev.event = 'given_out' AND o.created_at >= $2 AND p.owner_id = $1
+			ORDER BY ev.order_id, ev.at DESC
+		),
+		sold AS (
+			SELECT outs.actor_id,
+			       count(*)::bigint AS orders,
+			       coalesce(sum(o.total_minor), 0)::bigint AS revenue
+			FROM outs
+			JOIN orders o ON o.id = outs.order_id
+			GROUP BY outs.actor_id
+		),
+		canc AS (
+			SELECT ev.actor_id, count(*)::bigint AS cancelled
+			FROM order_events ev
+			JOIN orders o ON o.id = ev.order_id
+			JOIN points p ON p.id = o.point_id
+			WHERE ev.event = 'cancelled' AND o.created_at >= $2 AND p.owner_id = $1
+			GROUP BY ev.actor_id
+		),
+		people AS (
+			SELECT u.id, u.email::text AS email
+			FROM users u
+			WHERE (u.owner_id = $1 AND u.role = 'barista')
+			   OR u.id IN (SELECT actor_id FROM outs WHERE actor_id IS NOT NULL)
+		)
+		SELECT people.id::text, people.email,
+		       coalesce(s.orders, 0), coalesce(s.revenue, 0), coalesce(c.cancelled, 0)
+		FROM people
+		LEFT JOIN sold s ON s.actor_id = people.id
+		LEFT JOIN canc c ON c.actor_id = people.id
+		ORDER BY coalesce(s.revenue, 0) DESC, coalesce(s.orders, 0) DESC, people.email`,
+		ownerID, from)
+	if err != nil {
+		return nil, fmt.Errorf("admin analytics: baristas: %w", err)
+	}
+	defer rows.Close()
+	out := []OwnerBarista{}
+	for rows.Next() {
+		var b OwnerBarista
+		if err := rows.Scan(&b.ID, &b.Name, &b.Orders, &b.RevenueMinor, &b.Cancelled); err != nil {
+			return nil, fmt.Errorf("admin analytics: barista scan: %w", err)
+		}
+		out = append(out, b)
 	}
 	return out, rows.Err()
 }
