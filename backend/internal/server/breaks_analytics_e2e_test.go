@@ -146,6 +146,19 @@ func TestLegalAcceptanceAndAdminAnalyticsE2E(t *testing.T) {
 	if len(reasons) == 0 || reasons[0].(map[string]any)["reason"] != "закончилось молоко" {
 		t.Fatalf("owner analytics: нет причины отмены: %v", resp["cancel_reasons"])
 	}
+	// Отмена конкретного заказа должна быть с автором: владелец видит, какой
+	// именно бариста нажал «Отменить», а не только агрегат причин.
+	cancellations := resp["cancellations"].([]any)
+	if len(cancellations) == 0 {
+		t.Fatalf("owner analytics: нет списка отмен: %v", resp["cancellations"])
+	}
+	c0 := cancellations[0].(map[string]any)
+	if c0["reason"] != "закончилось молоко" {
+		t.Fatalf("owner analytics: причина отмены в списке: %v", c0)
+	}
+	if c0["actor_role"] != "barista" || c0["actor"] == "" {
+		t.Fatalf("owner analytics: автор отмены не бариста: %v", c0)
+	}
 	if pts := resp["points"].([]any); len(pts) != 1 {
 		t.Fatalf("owner analytics: ожидали 1 точку, получили %d", len(pts))
 	}

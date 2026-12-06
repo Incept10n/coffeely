@@ -104,6 +104,20 @@ type OwnerBarista struct {
 	Cancelled    int64  `json:"cancelled"`
 }
 
+// OwnerCancellation — конкретная отмена: что, где, почему и кто нажал.
+// Нужна владельцу, чтобы разобрать спорный случай и увидеть, какой именно
+// бариста (или гость) отменил заказ.
+type OwnerCancellation struct {
+	ID         string `json:"id"`
+	Number     int64  `json:"number"`
+	PointTitle string `json:"point_title"`
+	Reason     string `json:"reason"`
+	TotalMinor int64  `json:"total_minor"`
+	CreatedAt  string `json:"created_at"`
+	Actor      string `json:"actor"`
+	ActorRole  string `json:"actor_role"`
+}
+
 // OwnerAnalytics — полный отчёт владельца.
 type OwnerAnalytics struct {
 	Window        OwnerWindow         `json:"window"`
@@ -114,6 +128,7 @@ type OwnerAnalytics struct {
 	Weekdays      []OwnerBucket       `json:"weekdays"`
 	TopItems      []OwnerTopItem      `json:"top_items"`
 	CancelReasons []OwnerCancelReason `json:"cancel_reasons"`
+	Cancellations []OwnerCancellation `json:"cancellations"`
 	Baristas      []OwnerBarista      `json:"baristas"`
 	PointsOnBreak int64               `json:"points_on_break"`
 }
@@ -247,6 +262,9 @@ func (s *Store) OwnerAnalytics(ctx context.Context, ownerID string, days int, no
 		return a, err
 	}
 	if a.CancelReasons, err = s.ownerCancelReasons(ctx, ownerID, from); err != nil {
+		return a, err
+	}
+	if a.Cancellations, err = s.ownerCancellations(ctx, ownerID, from); err != nil {
 		return a, err
 	}
 	if a.Baristas, err = s.ownerBaristas(ctx, ownerID, from); err != nil {
@@ -544,6 +562,46 @@ func (s *Store) ownerBaristas(ctx context.Context, ownerID string, from time.Tim
 			return nil, fmt.Errorf("admin analytics: barista scan: %w", err)
 		}
 		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// ownerCancellations — последние отмены с автором. Автор берётся из последнего
+// события cancelled: бариста, владелец или гость — для разбора спорных случаев.
+func (s *Store) ownerCancellations(ctx context.Context, ownerID string, from time.Time) ([]OwnerCancellation, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH last AS (
+			SELECT DISTINCT ON (ev.order_id) ev.order_id, ev.actor_id
+			FROM order_events ev
+			JOIN orders o ON o.id = ev.order_id
+			JOIN points p ON p.id = o.point_id
+			WHERE ev.event = 'cancelled' AND o.created_at >= $2 AND p.owner_id = $1
+			ORDER BY ev.order_id, ev.at DESC
+		)
+		SELECT o.id, o.order_number, p.title,
+		       COALESCE(NULLIF(trim(o.cancel_reason), ''), 'без причины'),
+		       o.total_minor,
+		       to_char(o.created_at AT TIME ZONE p.timezone, 'YYYY-MM-DD HH24:MI'),
+		       COALESCE(u.email::text, ''), COALESCE(u.role::text, '')
+		FROM orders o
+		JOIN points p ON p.id = o.point_id
+		LEFT JOIN last l ON l.order_id = o.id
+		LEFT JOIN users u ON u.id = l.actor_id
+		WHERE o.status = 'cancelled' AND o.created_at >= $2 AND p.owner_id = $1
+		ORDER BY o.created_at DESC
+		LIMIT 500`, ownerID, from)
+	if err != nil {
+		return nil, fmt.Errorf("admin analytics: cancellations: %w", err)
+	}
+	defer rows.Close()
+	out := []OwnerCancellation{}
+	for rows.Next() {
+		var c OwnerCancellation
+		if err := rows.Scan(&c.ID, &c.Number, &c.PointTitle, &c.Reason,
+			&c.TotalMinor, &c.CreatedAt, &c.Actor, &c.ActorRole); err != nil {
+			return nil, fmt.Errorf("admin analytics: cancellation scan: %w", err)
+		}
+		out = append(out, c)
 	}
 	return out, rows.Err()
 }

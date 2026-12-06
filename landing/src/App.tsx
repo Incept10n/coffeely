@@ -2860,6 +2860,16 @@ type OAPoint = {
 type OABucket = { key: number; orders: number };
 type OATopItem = { title: string; qty: number; revenue_minor: number };
 type OACancelReason = { reason: string; count: number };
+type OACancellation = {
+  id: string;
+  number: number;
+  point_title: string;
+  reason: string;
+  total_minor: number;
+  created_at: string;
+  actor: string;
+  actor_role: string;
+};
 type OABarista = {
   id: string;
   name: string;
@@ -2877,6 +2887,7 @@ type OwnerAnalyticsData = {
   weekdays: OABucket[];
   top_items: OATopItem[];
   cancel_reasons: OACancelReason[];
+  cancellations: OACancellation[];
   baristas: OABarista[];
   points_on_break: number;
 };
@@ -2888,6 +2899,18 @@ function oaMoney(minor: number): string {
 }
 function oaPct(v: number): string {
   return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(v)}%`;
+}
+function oaRole(role: string): string {
+  switch (role) {
+    case "barista":
+      return "бариста";
+    case "owner":
+      return "владелец";
+    case "client":
+      return "гость";
+    default:
+      return role || "неизвестно";
+  }
 }
 function oaDuration(seconds: number): string {
   if (seconds <= 0) return "—";
@@ -3032,6 +3055,7 @@ function OwnerAnalytics() {
   // Старый backend без рейтинга барист не должен ломать страницу во время
   // последовательного деплоя backend/frontend.
   const baristas = data?.baristas ?? [];
+  const cancellations = data?.cancellations ?? [];
 
   // Отчёты собираются из уже загруженной аналитики: у владельца нет отдельного
   // BI, но выгрузку в Excel он должен получать так же, как внутренняя админка.
@@ -3084,6 +3108,13 @@ function OwnerAnalytics() {
       ["Причины отмен"],
       ["Причина", "Отмен"],
       ...data.cancel_reasons.map((r) => [r.reason, r.count]),
+      [],
+      ["Отмены заказов"],
+      ["Дата", "№", "Точка", "Причина", "Сумма, ₽", "Кто отменил", "Роль"],
+      ...cancellations.map((c) => [
+        c.created_at, c.number, c.point_title, c.reason,
+        Math.round(c.total_minor / 100), c.actor || "неизвестно", oaRole(c.actor_role),
+      ]),
     ];
     ownerDownloadCsv(`coffeely-report-${data.window.to}.csv`, rows);
   }
@@ -3357,6 +3388,49 @@ function OwnerAnalytics() {
                 </tbody>
               </table>
             </section>
+          </section>
+
+          <section className="admin__panel">
+            <div className="admin__panel-head">
+              <h2 className="admin__panel-title">Отмены заказов</h2>
+              <span className="admin__panel-hint">кто и почему отменил</span>
+            </div>
+            <div className="admin__scroll">
+              <table className="admin__table admin__table--compact">
+                <thead>
+                  <tr>
+                    <th>Дата</th>
+                    <th>№</th>
+                    <th>Точка</th>
+                    <th>Причина</th>
+                    <th className="num">Сумма</th>
+                    <th>Кто отменил</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cancellations.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="muted">
+                        Отмен не было.
+                      </td>
+                    </tr>
+                  )}
+                  {cancellations.map((c) => (
+                    <tr key={c.id}>
+                      <td>{c.created_at}</td>
+                      <td>{c.number}</td>
+                      <td>{c.point_title}</td>
+                      <td>{c.reason}</td>
+                      <td className="num">{oaMoney(c.total_minor)}</td>
+                      <td>
+                        {c.actor || "неизвестно"}
+                        <span className="admin__sub"> · {oaRole(c.actor_role)}</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </section>
 
           <section className="admin__panel">
