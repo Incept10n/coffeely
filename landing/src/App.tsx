@@ -3105,11 +3105,12 @@ function OwnerAnalytics() {
       ["Позиция", "Штук", "Выручка, ₽"],
       ...data.top_items.map((i) => [i.title, i.qty, Math.round(i.revenue_minor / 100)]),
       [],
+      ["Отмены"],
       ["Причины отмен"],
       ["Причина", "Отмен"],
       ...data.cancel_reasons.map((r) => [r.reason, r.count]),
       [],
-      ["Отмены заказов"],
+      ["Все отмены"],
       ["Дата", "№", "Точка", "Причина", "Сумма, ₽", "Кто отменил", "Роль"],
       ...cancellations.map((c) => [
         c.created_at, c.number, c.point_title, c.reason,
@@ -3326,75 +3327,52 @@ function OwnerAnalytics() {
             </table>
           </section>
 
-          <section className="admin__panels">
-            <section className="admin__panel">
-              <div className="admin__panel-head">
-                <h2 className="admin__panel-title">Топ позиций</h2>
-                <span className="admin__panel-hint">по выручке</span>
-              </div>
-              <table className="admin__table admin__table--compact">
-                <thead>
+          <section className="admin__panel">
+            <div className="admin__panel-head">
+              <h2 className="admin__panel-title">Топ позиций</h2>
+              <span className="admin__panel-hint">по выручке</span>
+            </div>
+            <table className="admin__table admin__table--compact">
+              <thead>
+                <tr>
+                  <th>Позиция</th>
+                  <th className="num">Штук</th>
+                  <th className="num">Выручка</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.top_items.length === 0 && (
                   <tr>
-                    <th>Позиция</th>
-                    <th className="num">Штук</th>
-                    <th className="num">Выручка</th>
+                    <td colSpan={3} className="muted">
+                      Заказов ещё не было.
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {data.top_items.length === 0 && (
-                    <tr>
-                      <td colSpan={3} className="muted">
-                        Заказов ещё не было.
-                      </td>
-                    </tr>
-                  )}
-                  {data.top_items.map((it) => (
-                    <tr key={it.title}>
-                      <td>{it.title}</td>
-                      <td className="num">{oaNum.format(it.qty)}</td>
-                      <td className="num">{oaMoney(it.revenue_minor)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
-
-            <section className="admin__panel">
-              <div className="admin__panel-head">
-                <h2 className="admin__panel-title">Причины отмен</h2>
-                <span className="admin__panel-hint">за период</span>
-              </div>
-              <table className="admin__table admin__table--compact">
-                <thead>
-                  <tr>
-                    <th>Причина</th>
-                    <th className="num">Отмен</th>
+                )}
+                {data.top_items.map((it) => (
+                  <tr key={it.title}>
+                    <td>{it.title}</td>
+                    <td className="num">{oaNum.format(it.qty)}</td>
+                    <td className="num">{oaMoney(it.revenue_minor)}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {data.cancel_reasons.length === 0 && (
-                    <tr>
-                      <td colSpan={2} className="muted">
-                        Отмен не было.
-                      </td>
-                    </tr>
-                  )}
-                  {data.cancel_reasons.map((r) => (
-                    <tr key={r.reason}>
-                      <td>{r.reason}</td>
-                      <td className="num">{r.count}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
+                ))}
+              </tbody>
+            </table>
           </section>
 
           <section className="admin__panel">
             <div className="admin__panel-head">
-              <h2 className="admin__panel-title">Отмены заказов</h2>
-              <span className="admin__panel-hint">кто и почему отменил</span>
+              <h2 className="admin__panel-title">Отмены</h2>
+              <span className="admin__panel-hint">причины и кто отменил</span>
             </div>
+            {data.cancel_reasons.length > 0 && (
+              <div className="admin__tags">
+                {data.cancel_reasons.map((r) => (
+                  <span className="admin__tag" key={r.reason}>
+                    {r.reason} · {r.count}
+                  </span>
+                ))}
+              </div>
+            )}
             <div className="admin__scroll">
               <table className="admin__table admin__table--compact">
                 <thead>

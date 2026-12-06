@@ -1693,6 +1693,20 @@ p {
   color: #b3261e;
 }
 
+.admin__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0 12px;
+}
+
+.admin__tags > .admin__tag {
+  margin-left: 0;
+  font-size: 12px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
 .admin__pct--good {
   color: var(--green);
 }
