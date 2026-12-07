@@ -238,6 +238,16 @@ data class OrderItemRef(
 @Serializable
 data class StatusRequest(val status: String, val reason: String = "")
 
+// Токен устройства для push: provider — fcm (позже rustore/apns).
+@Serializable
+data class DeviceRequest(
+    val token: String,
+    val provider: String = "fcm",
+    val platform: String = "android",
+    val app_version: String = "",
+    val device_model: String = "",
+)
+
 @Serializable
 data class RefreshRequest(val refresh_token: String)
 

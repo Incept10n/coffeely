@@ -134,6 +134,8 @@ type Store struct {
 	pool *pgxpool.Pool
 	// planner — движок ёмкости: назначает окно производства по очереди точки.
 	planner SlotPlanner
+	// hook — уведомления о событиях заказа (push); nil — не отправлять.
+	hook EventHook
 }
 
 func NewStore(pool *pgxpool.Pool, planner SlotPlanner) *Store {
@@ -286,6 +288,14 @@ func (s *Store) Create(ctx context.Context, pointID, clientID string, items []Cr
 	); err != nil {
 		return Order{}, fmt.Errorf("orders: event paid: %w", err)
 	}
+
+	units := 0
+	for _, l := range lines {
+		units += l.Qty
+	}
+	// Пуш баристе — в том же коммите: если сервер умрёт после вставки заказа,
+	// уведомление всё равно уедет из outbox, а не потеряется.
+	s.fire(ctx, tx, Event{Kind: "created", Order: o, ActorID: clientID, Items: units})
 
 	if err := tx.Commit(ctx); err != nil {
 		return Order{}, fmt.Errorf("orders: commit: %w", err)
@@ -465,10 +475,11 @@ func (s *Store) CancelByClient(ctx context.Context, orderID, clientID, reason st
 	}
 	defer tx.Rollback(ctx)
 
-	var current, ownerID string
+	var current, ownerID, orderPointID string
+	var orderNumber int64
 	err = tx.QueryRow(ctx,
-		`SELECT status, client_id FROM orders WHERE id = $1 FOR UPDATE`, orderID,
-	).Scan(&current, &ownerID)
+		`SELECT status, client_id, point_id, order_number FROM orders WHERE id = $1 FOR UPDATE`, orderID,
+	).Scan(&current, &ownerID, &orderPointID, &orderNumber)
 	if err == pgx.ErrNoRows {
 		return Order{}, ErrOrderNotFound
 	}
@@ -504,6 +515,13 @@ func (s *Store) CancelByClient(ctx context.Context, orderID, clientID, reason st
 	); err != nil {
 		return Order{}, fmt.Errorf("orders: cancel event: %w", err)
 	}
+	s.fire(ctx, tx, Event{
+		Kind: StatusCancelled, Prev: current, ActorID: clientID,
+		Order: Order{
+			ID: orderID, Number: orderNumber, PointID: orderPointID,
+			ClientID: clientID, Status: StatusCancelled, CancelReason: reason,
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		return Order{}, fmt.Errorf("orders: cancel commit: %w", err)
 	}
@@ -522,19 +540,20 @@ func (s *Store) Transition(ctx context.Context, orderID, actorID, next, reason s
 	}
 	defer tx.Rollback(ctx)
 
-	var current, pointID string
+	var current, pointID, clientID string
+	var orderNumber int64
 	var slotStart time.Time
 	var readyAt *time.Time
 	var cancelEnabled bool
 	err = tx.QueryRow(ctx, `
-		SELECT o.status, o.point_id, o.pickup_slot_start, o.ready_at,
+		SELECT o.status, o.point_id, o.order_number, o.client_id, o.pickup_slot_start, o.ready_at,
 		       COALESCE(u.cancel_enabled, false)
 		FROM orders o
 		JOIN points p ON p.id = o.point_id
 		LEFT JOIN users u ON u.id = p.owner_id
 		WHERE o.id = $1
 		FOR UPDATE OF o`, orderID,
-	).Scan(&current, &pointID, &slotStart, &readyAt, &cancelEnabled)
+	).Scan(&current, &pointID, &orderNumber, &clientID, &slotStart, &readyAt, &cancelEnabled)
 	if err == pgx.ErrNoRows {
 		return Order{}, ErrOrderNotFound
 	}
@@ -667,6 +686,15 @@ func (s *Store) Transition(ctx context.Context, orderID, actorID, next, reason s
 			return Order{}, fmt.Errorf("orders: insert missed: %w", err)
 		}
 	}
+
+	s.fire(ctx, tx, Event{
+		Kind: next, Prev: current, ActorID: actorID,
+		Order: Order{
+			ID: orderID, Number: orderNumber, PointID: pointID,
+			ClientID: clientID, Status: next, CancelReason: reason,
+			SlotStart: slotStart, ReadyAt: readyAt,
+		},
+	})
 
 	if err := tx.Commit(ctx); err != nil {
 		return Order{}, fmt.Errorf("orders: commit: %w", err)

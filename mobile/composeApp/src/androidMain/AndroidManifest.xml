@@ -9,6 +9,9 @@
     <!-- Обновление приложения напрямую (APK с сайта, не из Google Play):
          без этого разрешения Android не откроет установщик для новой версии. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android 13+: без разрешения уведомления не показываются вообще.
+         Спрашиваем после входа, отказ не мешает пользоваться приложением. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:icon="@mipmap/ic_launcher"
@@ -16,14 +19,26 @@
         android:label="coffeely"
         android:theme="@style/Theme.Coffeely"
         android:networkSecurityConfig="@xml/network_security_config">
+        <!-- singleTop: тап по уведомлению не создаёт вторую Activity, а
+             приходит в onNewIntent — открываем заказ поверх текущего экрана. -->
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- FCM: токен устройства и сообщения. Сервис не экспортируется. -->
+        <service
+            android:name=".push.CoffeelyMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <!-- Установщику отдаём скачанный APK через FileProvider: файл лежит в
              приватном каталоге приложения, наружу торчит только content:// URI

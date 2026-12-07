@@ -210,6 +210,36 @@ class ApiClient(baseUrl: String = platformApiBaseUrl()) {
         resp.bodyOrThrow()
     }
 
+    // --- push-уведомления ---
+
+    // Токен устройства привязывается к текущему аккаунту: по нему сервер шлёт
+    // «заказ готов» и прочие события, когда приложение закрыто.
+    suspend fun registerDevice(
+        token: String,
+        provider: String = "fcm",
+        platform: String = platformName,
+        appVersion: String = "",
+        deviceModel: String = "",
+    ): Result<Unit> = runCatching {
+        val resp = send {
+            client.post("$base/devices") {
+                jsonBody(DeviceRequest(token, provider, platform, appVersion, deviceModel))
+                addAuth()
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            throw ApiException("не удалось привязать устройство (${resp.status.value})")
+        }
+    }
+
+    // Выход из аккаунта: этому устройству уведомления больше не нужны.
+    suspend fun unregisterDevice(token: String): Result<Unit> = runCatching {
+        val resp = send { client.delete("$base/devices/$token") { addAuth() } }
+        if (!resp.status.isSuccess()) {
+            throw ApiException("не удалось отвязать устройство (${resp.status.value})")
+        }
+    }
+
     // --- транспорт ---
 
     private suspend inline fun <reified T> getJson(path: String, auth: Boolean = true): T {

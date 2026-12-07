@@ -33,7 +33,10 @@ const (
 )
 
 type testEnv struct {
-	pool    *pgxpool.Pool
+	pool *pgxpool.Pool
+	// app — сервер с фоновыми петлями; заполняется тестами, которым нужен
+	// доступ к очереди push (New() петель не запускает).
+	app     *App
 	handler http.Handler
 	cfg     config.Config
 	mock    *httptest.Server

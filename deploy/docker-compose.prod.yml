@@ -47,6 +47,14 @@ services:
       YANDEX_CLIENT_SECRET: ${YANDEX_CLIENT_SECRET:-}
       YANDEX_REDIRECT_URL: ${YANDEX_REDIRECT_URL:-https://${DOMAIN}/auth/yandex/callback}
       ADMIN_CRM_SECRET: ${ADMIN_CRM_SECRET:-}
+      # Push (FCM). Запасной путь: прод в Kubernetes, а здесь по умолчанию
+      # выключено. Чтобы включить, положить JSON сервисного аккаунта в
+      # deploy/fcm/service-account.json и раскомментировать volume ниже.
+      PUSH_ENABLED: ${PUSH_ENABLED:-false}
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+      FCM_CREDENTIALS_FILE: ${FCM_CREDENTIALS_FILE:-}
+    # volumes:
+    #   - ./fcm/service-account.json:/etc/coffeely/fcm/service-account.json:ro
     depends_on:
       db:
         condition: service_healthy

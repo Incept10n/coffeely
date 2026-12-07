@@ -48,12 +48,16 @@ func (h *Hub) Subscribe(pointID string) (<-chan []byte, func()) {
 	}
 }
 
-// Publish рассылает событие всем подписчикам точки (не блокируясь).
-func (h *Hub) Publish(pointID string, event any) {
-	raw := jsonRaw(event)
+// Publish рассылает событие всем подписчикам канала (не блокируясь).
+func (h *Hub) Publish(channel string, event any) {
+	h.publishRaw(channel, jsonRaw(event))
+}
+
+// publishRaw — то же, но с уже сериализованным событием (приходит из NOTIFY).
+func (h *Hub) publishRaw(channel string, raw []byte) {
 	h.mu.Lock()
-	subs := make([]chan []byte, 0, len(h.subs[pointID]))
-	for ch := range h.subs[pointID] {
+	subs := make([]chan []byte, 0, len(h.subs[channel]))
+	for ch := range h.subs[channel] {
 		subs = append(subs, ch)
 	}
 	h.mu.Unlock()
@@ -68,13 +72,15 @@ func (h *Hub) Publish(pointID string, event any) {
 // Handlers — HTTP-хендлеры заказов (клиент) и KDS (бариста).
 type Handlers struct {
 	store  *Store
-	hub    *Hub
+	bus    *Bus
 	shifts *shifts.Store
 	breaks *breaks.Store
 }
 
-func NewHandlers(store *Store, hub *Hub, shiftStore *shifts.Store, breakStore *breaks.Store) *Handlers {
-	return &Handlers{store: store, hub: hub, shifts: shiftStore, breaks: breakStore}
+// NewHandlers собирает хендлеры. bus, а не hub: публикация должна доходить до
+// подписчиков на других репликах (см. realtime.go).
+func NewHandlers(store *Store, bus *Bus, shiftStore *shifts.Store, breakStore *breaks.Store) *Handlers {
+	return &Handlers{store: store, bus: bus, shifts: shiftStore, breaks: breakStore}
 }
 
 // --- клиент (v1; движок ёмкости и отмена — M4) ---
@@ -112,8 +118,8 @@ func (h *Handlers) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	event := json.RawMessage(jsonRaw(map[string]any{"type": "order_created", "order": order}))
 	// Бариста точки — новый заказ в KDS; клиент — статус своего заказа.
-	h.hub.Publish(order.PointID, event)
-	h.hub.Publish(UserChannel(order.ClientID), event)
+	h.bus.Publish(r.Context(), order.PointID, event)
+	h.bus.Publish(r.Context(), UserChannel(order.ClientID), event)
 	httpx.WriteJSON(w, http.StatusCreated, order)
 }
 
@@ -171,8 +177,8 @@ func (h *Handlers) CancelByClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event := json.RawMessage(jsonRaw(map[string]any{"type": "order_status", "order": updated}))
-	h.hub.Publish(updated.PointID, event)
-	h.hub.Publish(UserChannel(updated.ClientID), event)
+	h.bus.Publish(r.Context(), updated.PointID, event)
+	h.bus.Publish(r.Context(), UserChannel(updated.ClientID), event)
 	httpx.WriteJSON(w, http.StatusOK, updated)
 }
 
@@ -249,7 +255,7 @@ func (h *Handlers) StartBreak(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	h.hub.Publish(pointID, json.RawMessage(jsonRaw(map[string]any{
+	h.bus.Publish(r.Context(), pointID, json.RawMessage(jsonRaw(map[string]any{
 		"type": "point_break", "break": state,
 	})))
 	httpx.WriteJSON(w, http.StatusOK, state)
@@ -277,7 +283,7 @@ func (h *Handlers) EndBreak(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	h.hub.Publish(pointID, json.RawMessage(jsonRaw(map[string]any{
+	h.bus.Publish(r.Context(), pointID, json.RawMessage(jsonRaw(map[string]any{
 		"type": "point_break", "break": state,
 	})))
 	httpx.WriteJSON(w, http.StatusOK, state)
@@ -431,8 +437,8 @@ func (h *Handlers) SetStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event := json.RawMessage(jsonRaw(map[string]any{"type": "order_status", "order": updated}))
-	h.hub.Publish(order.PointID, event)
-	h.hub.Publish(UserChannel(updated.ClientID), event)
+	h.bus.Publish(r.Context(), order.PointID, event)
+	h.bus.Publish(r.Context(), UserChannel(updated.ClientID), event)
 	httpx.WriteJSON(w, http.StatusOK, updated)
 }
 
@@ -512,7 +518,7 @@ func (h *Handlers) PointWS(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close(websocket.StatusInternalError, "server closing")
 	clearServerDeadlines(w)
 
-	events, cancel := h.hub.Subscribe(pointID)
+	events, cancel := h.bus.Subscribe(pointID)
 	defer cancel()
 
 	// reader: ловим закрытие клиентом
@@ -563,7 +569,7 @@ func (h *Handlers) UserWS(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close(websocket.StatusInternalError, "server closing")
 	clearServerDeadlines(w)
 
-	events, cancel := h.hub.Subscribe(UserChannel(session.UserID))
+	events, cancel := h.bus.Subscribe(UserChannel(session.UserID))
 	defer cancel()
 
 	wsCtx, wsCancel := context.WithCancel(r.Context())

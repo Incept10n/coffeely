@@ -35,6 +35,10 @@ kotlin {
             implementation(libs.ktor.client.okhttp)
             // Вход через Яндекс ID: нативный экран, токен приходит в приложение.
             implementation(libs.yandex.authsdk)
+            // Push-уведомления (FCM). NotificationCompat берётся из
+            // androidx.core:core, которая приходит транзитивно — явная
+            // зависимость потянула бы core 1.19 с требованием AGP 9.
+            implementation(libs.firebase.messaging)
         }
     }
 }
@@ -113,6 +117,21 @@ android {
             ?: signingValue("coffeely.yandexClientId", "COFFEELY_YANDEX_CLIENT_ID").orEmpty()
         manifestPlaceholders["YANDEX_CLIENT_ID"] = yandexClientId
         buildConfigField("String", "YANDEX_CLIENT_ID", "\"$yandexClientId\"")
+
+        // Firebase для push-уведомлений. Значения публичные (они всё равно
+        // лежат в APK), поэтому это переменные репозитория, а не секреты.
+        // Пусто — push выключен: приложение работает как раньше.
+        // Источники: gradle-проперти coffeely.fcmProjectId и т.д., env CI
+        // COFFEELY_FCM_* или mobile/local.properties. google-services.json не
+        // используется: FirebaseApp инициализируется вручную (см. Push.android.kt),
+        // иначе сборка без конфига ломалась бы целиком.
+        fun fcmValue(property: String, env: String): String =
+            providers.gradleProperty(property).orNull?.takeIf { it.isNotBlank() }
+                ?: signingValue(property, env).orEmpty()
+        buildConfigField("String", "FCM_PROJECT_ID", "\"${fcmValue("coffeely.fcmProjectId", "COFFEELY_FCM_PROJECT_ID")}\"")
+        buildConfigField("String", "FCM_APP_ID", "\"${fcmValue("coffeely.fcmAppId", "COFFEELY_FCM_APP_ID")}\"")
+        buildConfigField("String", "FCM_API_KEY", "\"${fcmValue("coffeely.fcmApiKey", "COFFEELY_FCM_API_KEY")}\"")
+        buildConfigField("String", "FCM_SENDER_ID", "\"${fcmValue("coffeely.fcmSenderId", "COFFEELY_FCM_SENDER_ID")}\"")
     }
 
     signingConfigs {

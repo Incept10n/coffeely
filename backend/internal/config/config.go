@@ -52,6 +52,13 @@ type Config struct {
 	VerificationCodeTTL      time.Duration // VERIFICATION_CODE_TTL (15m)
 	VerificationResendPeriod time.Duration // VERIFICATION_RESEND_PERIOD (60s)
 	VerificationMaxAttempts  int           // VERIFICATION_MAX_ATTEMPTS (5)
+
+	// Push-уведомления (FCM HTTP v1). Сервисный аккаунт живёт файлом из
+	// секрета (JSON в env-переменной разъезжается по describe/дампам).
+	// Нет файла или PUSH_ENABLED=false — отправка выключена, остальное работает.
+	PushEnabled        bool   // PUSH_ENABLED (по умолчанию true)
+	FCMCredentialsFile string // FCM_CREDENTIALS_FILE
+	FCMProjectID       string // FCM_PROJECT_ID
 }
 
 // Load читает окружение и проверяет обязательные значения.
@@ -85,6 +92,10 @@ func Load() (Config, error) {
 		VerificationCodeTTL:      envDuration("VERIFICATION_CODE_TTL", 15*time.Minute),
 		VerificationResendPeriod: envDuration("VERIFICATION_RESEND_PERIOD", time.Minute),
 		VerificationMaxAttempts:  envInt("VERIFICATION_MAX_ATTEMPTS", 5),
+
+		PushEnabled:        envBool("PUSH_ENABLED", true),
+		FCMCredentialsFile: os.Getenv("FCM_CREDENTIALS_FILE"),
+		FCMProjectID:       os.Getenv("FCM_PROJECT_ID"),
 	}
 
 	if cfg.Port == "" {

@@ -204,6 +204,29 @@ COFFEELY_YANDEX_CLIENT_ID=<ClientID> ./gradlew :composeApp:assembleRelease
 `com.coffeely.mobile` и SHA-256 ключа подписи — у нас один стабильный ключ для
 debug и release (см. выше), поэтому отпечаток один.
 
+### Push-уведомления (FCM)
+
+Для локальной сборки с пушем нужны четыре публичных значения Firebase:
+`Project ID`, `App ID`, `API key`, `Sender ID` (Project settings → General).
+`google-services.json` не используется — `FirebaseApp` инициализируется вручную.
+
+```sh
+# 1) Gradle properties
+./gradlew :composeApp:assembleDebug \
+  -Pcoffeely.fcmProjectId=... -Pcoffeely.fcmAppId=... \
+  -Pcoffeely.fcmApiKey=... -Pcoffeely.fcmSenderId=...
+# 2) mobile/local.properties (в .gitignore)
+coffeely.fcmProjectId=...
+coffeely.fcmAppId=...
+coffeely.fcmApiKey=...
+coffeely.fcmSenderId=...
+# 3) env (так делает CI)
+COFFEELY_FCM_PROJECT_ID=... ./gradlew :composeApp:assembleRelease
+```
+
+Пусто — push в сборке выключен, приложение работает как обычно. Серверная часть
+(сервисный аккаунт, OpenBao, Kubernetes) и полный протокол — `docs/push.md`.
+
 
 Установка на подключённое устройство:
 `/opt/android-sdk/platform-tools/adb install -r composeApp/build/outputs/apk/debug/composeApp-debug.apk`.

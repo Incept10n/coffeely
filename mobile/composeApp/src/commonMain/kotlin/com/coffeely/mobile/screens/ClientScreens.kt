@@ -55,6 +55,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +75,7 @@ import com.coffeely.mobile.api.MenuItemDto
 import com.coffeely.mobile.api.OrderDto
 import com.coffeely.mobile.api.OrderItemRef
 import com.coffeely.mobile.api.PointDto
+import com.coffeely.mobile.push.PushNav
 import com.coffeely.mobile.api.distanceMeters
 import com.coffeely.mobile.api.formatDistance
 import com.coffeely.mobile.api.hhmm
@@ -96,6 +98,19 @@ fun ClientFlow(api: ApiClient, onLogout: () -> Unit) {
     var point by remember { mutableStateOf<PointDto?>(null) }
     var showOrders by remember { mutableStateOf(false) }
     var placed by remember { mutableStateOf<OrderDto?>(null) }
+
+    // Тап по уведомлению «заказ готов» открывает именно этот заказ — из любого
+    // места приложения, в том числе поверх списка точек.
+    val pushOrder by PushNav.pendingOrder.collectAsState()
+    LaunchedEffect(pushOrder) {
+        val id = pushOrder ?: return@LaunchedEffect
+        api.order(id).onSuccess {
+            point = null
+            showOrders = false
+            placed = it
+        }
+        PushNav.consume(id)
+    }
 
     when {
         placed != null -> OrderStatusScreen(

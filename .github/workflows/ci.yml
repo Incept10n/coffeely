@@ -13,6 +13,11 @@ name: CI — build & push
 #   ADMIN_CRM_SECRET — регистрация сборки в реестре обновлений (без него
 #   APK уедет в S3, но приложение не узнает о новой версии)
 #
+# Переменные репозитория (НЕ секреты — значения публичные и лежат в APK):
+#   COFFEELY_YANDEX_CLIENT_ID — ClientID Яндекс OAuth
+#   COFFEELY_FCM_PROJECT_ID, COFFEELY_FCM_APP_ID, COFFEELY_FCM_API_KEY,
+#   COFFEELY_FCM_SENDER_ID — Firebase-конфиг для push. Пусто = APK без push.
+#
 # APK публикуется в бакет `coffeely`: стабильная ссылка /coffeely/coffeely.apk
 # (её использует лендинг) + версия с коротким sha в /coffeely/builds/.
 # После загрузки сборка регистрируется в API (POST /internal/admin/app-versions):
@@ -167,6 +172,12 @@ jobs:
           # ClientID приложения Яндекс OAuth (не секрет). Задан — в APK
           # появляется кнопка «Войти с Яндексом»; пусто — вход только по паролю.
           COFFEELY_YANDEX_CLIENT_ID: ${{ vars.COFFEELY_YANDEX_CLIENT_ID }}
+          # Firebase-конфиг для push (не секреты: эти значения лежат в APK).
+          # Пусто — сборка без push, приложение работает как раньше.
+          COFFEELY_FCM_PROJECT_ID: ${{ vars.COFFEELY_FCM_PROJECT_ID }}
+          COFFEELY_FCM_APP_ID: ${{ vars.COFFEELY_FCM_APP_ID }}
+          COFFEELY_FCM_API_KEY: ${{ vars.COFFEELY_FCM_API_KEY }}
+          COFFEELY_FCM_SENDER_ID: ${{ vars.COFFEELY_FCM_SENDER_ID }}
         run: |
           ./gradlew :composeApp:assembleRelease \
             -Pcoffeely.apiBaseUrl="${API_BASE_URL}" \

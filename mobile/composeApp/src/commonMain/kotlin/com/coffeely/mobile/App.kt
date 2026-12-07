@@ -10,6 +10,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -17,12 +18,14 @@ import com.coffeely.mobile.api.ApiClient
 import com.coffeely.mobile.api.SessionBus
 import com.coffeely.mobile.api.TokenStore
 import com.coffeely.mobile.api.UserDto
+import com.coffeely.mobile.push.Push
 import com.coffeely.mobile.screens.BaristaScreen
 import com.coffeely.mobile.screens.ClientFlow
 import com.coffeely.mobile.screens.LegalGate
 import com.coffeely.mobile.screens.LoginScreen
 import com.coffeely.mobile.screens.UpdateGate
 import com.coffeely.mobile.ui.CoffeelyTheme
+import kotlinx.coroutines.launch
 
 @Composable
 fun App() {
@@ -30,10 +33,17 @@ fun App() {
     var booting by remember { mutableStateOf(true) }
     var authNotice by remember { mutableStateOf<String?>(null) }
     val api = remember { ApiClient() }
+    val scope = rememberCoroutineScope()
 
     fun logout() {
-        TokenStore.clear()
-        user = null
+        // Сначала отвязываем устройство: после TokenStore.clear() запрос уже
+        // не авторизуется, и токен остался бы висеть на аккаунте. Запрос
+        // ограничен по времени, поэтому выход не зависает без сети.
+        scope.launch {
+            Push.forget()
+            TokenStore.clear()
+            user = null
+        }
     }
 
     // ApiClient сам обновляет access-токен при 401. Когда refresh уже нельзя
@@ -84,6 +94,12 @@ fun App() {
                     }
 
                     else -> LegalGate(api) {
+                        // Вошли: отдаём push-модулю клиент API и просим
+                        // разрешение на уведомления (Android 13+).
+                        LaunchedEffect(current.id) {
+                            Push.onLoggedIn(api)
+                            Push.requestPermission()
+                        }
                         if (current.role == "barista") {
                             BaristaScreen(api, onLogout = ::logout)
                         } else {

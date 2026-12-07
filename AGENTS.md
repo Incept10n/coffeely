@@ -203,6 +203,64 @@
   бариста/гость/владелец, по событию `cancelled`). CRM и биллинг по-прежнему
   отдельный репозиторий `devops/coffeely-crm`.
 
+## Push-уведомления и realtime между репликами (2026-12-07)
+
+- **Зачем.** WebSocket живёт, пока приложение открыто. Пуш нужен, когда гость
+  убрал телефон, а бариста закрыл борду. Пуш — только сигнал «посмотри»:
+  источник истины остаётся в `GET /orders`, текст не содержит цен и адресов.
+- **Схема** — миграция `000019_push`: `device_tokens` (токен провайдера,
+  привязан к установке; `UNIQUE(provider, token)`, при входе другим аккаунтом
+  перепривязывается) и `push_outbox` (очередь с `dedup_key`, `attempts`,
+  `next_at`, `last_error`).
+- **API**: `POST /devices` (токен после входа и после обновления провайдером),
+  `DELETE /devices/{token}` (выход из аккаунта). Оба под `Authorization`.
+- **Outbox в той же транзакции.** Смена статуса/создание/отмена заказа вызывают
+  `orders.Store.SetEventHook` → `push.NotifyOrderEvent`; задание пишется в
+  `push_outbox` до коммита. Падение процесса между коммитом и отправкой
+  уведомление не теряет.
+- **Кому**: новый заказ и «гость отменил» — баристам **на смене точки**
+  (`barista_shifts` на сегодня + старая привязка `barista_points`, как в
+  `shifts.AccessiblePoints`); `ready`/`cancelled`/`utilized` — гостю; «за 2
+  минуты до окна выдачи» — баристам на смене (сканер раз в 30 с).
+- **Воркер**: по одному на реплику, `FOR UPDATE SKIP LOCKED`; ретраи
+  10 с → 30 с → 2 мин → 5 мин → 15 мин → 30 мин → 1 ч, 10 попыток, дальше
+  `failed_at`; мёртвый токен (`UNREGISTERED`, `INVALID_ARGUMENT` про
+  registration token) отзывается сразу; не больше 5 уведомлений в минуту на
+  пользователя; `collapse_key`/`tag` по заказу; TTL 15 минут.
+- **FCM HTTP v1** (`internal/push/fcm.go`): OAuth2 по сервисному аккаунту
+  (JWT RS256, `golang-jwt/jwt/v5`), `messages:send`. `firebase-admin-go` не
+  используется — лишние зависимости. Сервисный аккаунт читается **файлом**
+  (`FCM_CREDENTIALS_FILE`), не из env. Провайдер за интерфейсом `push.Sender`:
+  RuStore/APNs добавляются новым `Sender`, клиент не меняется.
+- **Realtime между репликами.** `orders.Bus` публикует событие локально и через
+  `pg_notify('coffeely_events')`; каждая реплика слушает канал, свой `origin`
+  отбрасывает (без дублей), событие > 7 КБ передаётся как
+  `{"type":"refresh"}`. Раньше событие с реплики A не видел подписчик реплики B.
+- **Мобилка**: `firebase-messaging`, канал `orders` (IMPORTANCE_HIGH),
+  `POST_NOTIFICATIONS` спрашивается после входа один раз за процесс.
+  `FirebaseApp` инициализируется вручную из `BuildConfig` — `google-services.json`
+  и Gradle-плагин **не используются**, поэтому сборка без FCM-конфига не падает,
+  а просто работает без push (пустые `FCM_*` = выключено). Тап открывает заказ
+  (`singleTop` + `PushNav`). В фоне рисует система, на переднем плане —
+  `PushAndroid.onMessage`.
+- **Настройка**: Firebase-проект, сервисный аккаунт; потом
+  `bao kv patch secret/coffeely fcm_project_id=... fcm_service_account="$(cat sa.json)"`,
+  затем ExternalSecret (`FCM_PROJECT_ID`, `FCM_SERVICE_ACCOUNT` через
+  `| default ""`) и Deployment (env `FCM_PROJECT_ID`,
+  `FCM_CREDENTIALS_FILE=/etc/coffeely/fcm/service-account.json`, volume из
+  `coffeely-secrets`, `optional: true`). Пустые/отсутствующие креды не ломают
+  деплой — push просто выключен.
+- **CI**: переменные репозитория (не секреты) `COFFEELY_FCM_PROJECT_ID`,
+  `COFFEELY_FCM_APP_ID`, `COFFEELY_FCM_API_KEY`, `COFFEELY_FCM_SENDER_ID`;
+  локально — `mobile/local.properties` (`coffeely.fcmProjectId=...`).
+- **Юридика**: политика ПД `1.1` — push-токен, модель/версия устройства,
+  доставка через Google LLC (США) и трансграничная передача (ст. 12 152-ФЗ,
+  уведомление РКН). Перед прод-включением push нужно подать уведомление о
+  трансграничной передаче; отказ пользователя = отключённые уведомления.
+- **Ограничения**: без Google Play Services FCM не работает (Huawei/Honor —
+  кандидаты на RuStore Push); OEM-оптимизаторы душат пуш; Force stop отключает
+  доставку до ручного запуска. Подробности и инструкция — `docs/push.md`.
+
 ## Правила работы
 
 - **Код пишет агент.** Не планировать работу по часам — работать вехами (см. `docs/PLAN.md`).
@@ -256,10 +314,13 @@
   `apps/coffeely`) тянет мутабельные теги с `imagePullPolicy: Always`; после нового
   образа нужен `kubectl rollout restart deployment/backend -n coffeely`.
 - Секреты прода — OpenBao `secret/coffeely` (`password`, `jwt_secret`,
-  `admin_crm_secret`, `mail_password`, `yandex_client_id`, `yandex_client_secret`) →
+  `admin_crm_secret`, `mail_password`, `yandex_client_id`, `yandex_client_secret`,
+  `fcm_project_id`, `fcm_service_account`) →
   ExternalSecret собирает `DATABASE_URL`, `POSTGRES_PASSWORD`, `JWT_SECRET`,
-  `ADMIN_CRM_SECRET`, `MAIL_PASSWORD`, `YANDEX_CLIENT_ID`, `YANDEX_CLIENT_SECRET`
-  в `coffeely-secrets`. `mail_password` — пароль ящика `coffeely@inceptech.ru` для
+  `ADMIN_CRM_SECRET`, `MAIL_PASSWORD`, `YANDEX_CLIENT_ID`, `YANDEX_CLIENT_SECRET`,
+  `FCM_PROJECT_ID`, `FCM_SERVICE_ACCOUNT`
+  в `coffeely-secrets`. `FCM_SERVICE_ACCOUNT` монтируется файлом
+  (`/etc/coffeely/fcm/service-account.json`), а не уходит в env. `mail_password` — пароль ящика `coffeely@inceptech.ru` для
   EWS/NTLM; без него backend в prod не стартует (подтверждение email обязательно).
   При добавлении любого ключа сначала записать его в OpenBao, потом обновлять
   ExternalSecret/Deployment — иначе синк упадёт на отсутствующем ключе.
@@ -331,6 +392,13 @@ DownloadManager со сверкой SHA-256 и установка через Fil
 (причина отказа видна владельцу). Правка адреса/пина у подтверждённой точки
 возвращает её на проверку; существующие точки миграцией `000012` помечены
 `approved`. Лендинг собирается только в CI (локально Node нет).
+Push-уведомления (M13, 2026-12-07): FCM HTTP v1, реестр устройств и outbox в
+Postgres, сканер дедлайнов, мобильный приём и переход в заказ по тапу; заодно
+починена доставка realtime-событий между репликами через `pg_notify`. Политика
+ПД поднята до 1.1 (push-токен, модель устройства, передача Google) — при
+выкатке пользователи получат запрос на повторный акцепт, а до уведомления РКН
+о трансграничной передаче push в проде лучше держать выключенным
+(`PUSH_ENABLED=false`). Детали — `docs/push.md`.
 Коммит и push — только по явной команде пользователя, затем CI и рестарт
 `deployment backend` / `deployment frontend` (`-n coffeely`) руками пользователя.
 

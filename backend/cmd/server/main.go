@@ -39,9 +39,14 @@ func main() {
 		logger.Warn("ADMIN_CRM_SECRET не задан — внутренняя админка /admin отключена")
 	}
 
+	app := server.NewApp(pool, cfg)
+	// Фоновые петли: push-очередь, сканер дедлайнов, LISTEN между репликами.
+	appCtx, stopApp := context.WithCancel(context.Background())
+	go app.Run(appCtx)
+
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           server.New(pool, cfg),
+		Handler:           app.Handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -61,6 +66,7 @@ func main() {
 	<-stop
 
 	logger.Info("shutting down")
+	stopApp()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {

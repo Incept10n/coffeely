@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/Incept10n/coffeely/backend/internal/legal"
 	"github.com/Incept10n/coffeely/backend/internal/orders"
 	"github.com/Incept10n/coffeely/backend/internal/points"
+	"github.com/Incept10n/coffeely/backend/internal/push"
 	"github.com/Incept10n/coffeely/backend/internal/securebox"
 	"github.com/Incept10n/coffeely/backend/internal/shifts"
 	"github.com/Incept10n/coffeely/backend/internal/superadmin"
@@ -25,17 +27,44 @@ import (
 
 // New собирает mux со всеми маршрутами; каждый запрос пишется в stdout.
 func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
+	return NewApp(pool, cfg).Handler
+}
+
+// App — сервер вместе с фоновыми петлями. Handler отдаётся в net/http, Run
+// поднимает воркер push-очереди, сканер дедлайнов и LISTEN для realtime.
+type App struct {
+	Handler http.Handler
+	Push    *push.Service
+	Bus     *orders.Bus
+}
+
+// NewApp собирает приложение; почтовый отправитель выбирается по конфигу.
+func NewApp(pool *pgxpool.Pool, cfg config.Config) *App {
 	var mailer auth.CodeSender
 	if cfg.MailPassword != "" {
 		mailer = email.NewEWS(cfg)
 	}
-	return NewWithMailer(pool, cfg, mailer)
+	return NewAppWithMailer(pool, cfg, mailer)
 }
 
-// NewWithMailer — вариант с явным отправителем писем (тесты с фейковой почтой).
+// NewWithMailer — совместимость для тестов: тот же сервер без фоновых петель.
 func NewWithMailer(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender) http.Handler {
-	mux := http.NewServeMux()
+	return NewAppWithMailer(pool, cfg, mailer).Handler
+}
 
+// NewAppWithMailer — вариант с явным отправителем писем (тесты с фейковой почтой).
+func NewAppWithMailer(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender) *App {
+	return newApp(pool, cfg, mailer, nil)
+}
+
+// NewAppWithSenders — тот же сервер, но с подставными провайдерами уведомлений
+// (e2e-тесты push: без Google и без сети).
+func NewAppWithSenders(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, senders []push.Sender) *App {
+	return newApp(pool, cfg, mailer, senders)
+}
+
+func newApp(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, senders []push.Sender) *App {
+	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -133,8 +162,13 @@ func NewWithMailer(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender
 	// Заказы, KDS-очередь, realtime (M3) + клиентский флоу (M4)
 	pointsStore := points.NewStore(pool)
 	breaksStore := breaks.NewStore(pool)
-	ordersHub := orders.NewHub()
-	ordersHandlers := orders.NewHandlers(orders.NewStore(pool, pointsStore.PlanSlot), ordersHub, shiftsStore, breaksStore)
+	pushService := buildPush(pool, cfg, senders)
+	ordersHub := orders.NewBus(pool)
+	ordersStore := orders.NewStore(pool, pointsStore.PlanSlot)
+	// События заказа попадают в push-outbox в той же транзакции, что и смена
+	// статуса: падение процесса между коммитом и отправкой уведомление не теряет.
+	ordersStore.SetEventHook(pushService.NotifyOrderEvent)
+	ordersHandlers := orders.NewHandlers(ordersStore, ordersHub, shiftsStore, breaksStore)
 	mux.Handle("POST /orders", authenticate(http.HandlerFunc(ordersHandlers.Create)))
 	mux.Handle("GET /orders", authenticate(http.HandlerFunc(ordersHandlers.List)))
 	mux.Handle("GET /orders/{id}", authenticate(http.HandlerFunc(ordersHandlers.ByID)))
@@ -162,5 +196,37 @@ func NewWithMailer(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender
 	mux.Handle("GET /legal/acceptance", authenticate(http.HandlerFunc(legalHandlers.AcceptanceStatus)))
 	mux.Handle("POST /legal/acceptance", authenticate(http.HandlerFunc(legalHandlers.Accept)))
 
-	return httpx.LogRequests(mux)
+	// Реестр push-устройств: токен приходит после входа и после его обновления
+	// провайдером, отзывается при выходе из аккаунта.
+	pushHandlers := push.NewHandlers(pushService)
+	mux.Handle("POST /devices", authenticate(http.HandlerFunc(pushHandlers.Register)))
+	mux.Handle("DELETE /devices/{token}", authenticate(http.HandlerFunc(pushHandlers.Unregister)))
+
+	return &App{Handler: httpx.LogRequests(mux), Push: pushService, Bus: ordersHub}
+}
+
+// Run поднимает фоновые петли до отмены контекста: воркер push-очереди,
+// сканер дедлайнов и LISTEN для realtime между репликами.
+func (a *App) Run(ctx context.Context) {
+	go a.Bus.Run(ctx)
+	a.Push.Run(ctx)
+}
+
+// buildPush собирает FCM, если задан сервисный аккаунт. Любая проблема с
+// креденшелами выключает только уведомления — API продолжает работать.
+func buildPush(pool *pgxpool.Pool, cfg config.Config, senders []push.Sender) *push.Service {
+	opt := push.Options{Enabled: cfg.PushEnabled || len(senders) > 0, Logger: slog.Default()}
+	if len(senders) > 0 {
+		// Тестовый путь: реальный провайдер не нужен.
+		opt.Senders = senders
+	} else if cfg.PushEnabled {
+		if cfg.FCMCredentialsFile == "" {
+			slog.Warn("push: FCM_CREDENTIALS_FILE не задан — уведомления выключены")
+		} else if sender, err := push.NewFCM(cfg.FCMProjectID, cfg.FCMCredentialsFile); err != nil {
+			slog.Error("push: FCM не инициализирован — уведомления выключены", "err", err)
+		} else {
+			opt.Senders = []push.Sender{sender}
+		}
+	}
+	return push.NewWithSenders(pool, opt)
 }
