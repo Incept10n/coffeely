@@ -326,31 +326,35 @@ func (s *Service) NotifyOrderEvent(ctx context.Context, tx pgx.Tx, ev orders.Eve
 	switch ev.Kind {
 	case "created":
 		for _, baristaID := range onShiftBaristas(ctx, tx, ev.Order.PointID, now) {
-			s.enqueueEvent(ctx, tx, baristaID, KindNewOrder, base)
+			s.enqueueEvent(ctx, tx, baristaID, KindNewOrder, base, now)
 		}
 
 	case orders.StatusReady:
 		base.CancelReason = ev.Order.CancelReason
-		s.enqueueEvent(ctx, tx, ev.Order.ClientID, KindOrderReady, base)
+		s.enqueueEvent(ctx, tx, ev.Order.ClientID, KindOrderReady, base, now)
 
 	case orders.StatusCancelled:
 		base.CancelReason = ev.Order.CancelReason
 		if ev.ActorID == ev.Order.ClientID {
 			// Гость передумал: баристе нужно погасить заказ на борде.
 			for _, baristaID := range onShiftBaristas(ctx, tx, ev.Order.PointID, now) {
-				s.enqueueEvent(ctx, tx, baristaID, KindGuestCancel, base)
+				s.enqueueEvent(ctx, tx, baristaID, KindGuestCancel, base, now)
 			}
 			return
 		}
-		s.enqueueEvent(ctx, tx, ev.Order.ClientID, KindCancelled, base)
+		s.enqueueEvent(ctx, tx, ev.Order.ClientID, KindCancelled, base, now)
 
 	case orders.StatusUtilized:
-		s.enqueueEvent(ctx, tx, ev.Order.ClientID, KindUtilized, base)
+		s.enqueueEvent(ctx, tx, ev.Order.ClientID, KindUtilized, base, now)
 	}
 }
 
-func (s *Service) enqueueEvent(ctx context.Context, q querier, userID, kind string, p Payload) {
-	dedup := fmt.Sprintf("%s:%s:%s", kind, p.OrderID, userID)
+// enqueueEvent ставит уведомление о конкретном переходе статуса. Ключ дедупа
+// включает момент перехода: событие статуса случается ровно один раз, а
+// повторное «Готов» после возврата в работу — это новое событие, и гость
+// должен получить пуш снова, даже если с прошлого прошло меньше dedupWindow.
+func (s *Service) enqueueEvent(ctx context.Context, q querier, userID, kind string, p Payload, at time.Time) {
+	dedup := fmt.Sprintf("%s:%s:%s:%d", kind, p.OrderID, userID, at.UnixNano())
 	if err := s.Enqueue(ctx, q, userID, kind, dedup, p); err != nil {
 		s.log.Error("push: enqueue", "kind", kind, "user", userID, "err", err)
 	}

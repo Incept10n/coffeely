@@ -141,6 +141,24 @@ func TestPushE2E(t *testing.T) {
 		t.Fatalf("пуш о готовности: %+v / %v", ready.msg, ready.msg.Data)
 	}
 
+	// 3b. Бариста вернул заказ в работу и снова отметил готовым: гость должен
+	// получить второй пуш, даже если с прошлого прошло меньше 5 минут.
+	for _, next := range []string{"in_production", "ready"} {
+		if status, _ := e.doJSON(t, "POST", "/barista/orders/"+orderID+"/status", baristaAccess,
+			map[string]string{"status": next}); status != http.StatusOK {
+			t.Fatalf("повторный %s: %d", next, status)
+		}
+	}
+	drain(t, e)
+	batches = fake.batches()
+	if len(batches) != 3 {
+		t.Fatalf("ждали второй пуш о готовности, всего отправок %d", len(batches))
+	}
+	if again := batches[2]; len(again.tokens) != 1 || again.tokens[0] != clientDevice ||
+		!strings.Contains(again.msg.Title, "готов") {
+		t.Fatalf("повторный «готов» ушёл не гостю: %+v", again)
+	}
+
 	// 4. Выход из аккаунта: токен отозван, пушей больше нет.
 	status, _ := e.doJSON(t, "DELETE", "/devices/"+clientDevice, clientAccess, nil)
 	if status != http.StatusNoContent {
@@ -167,7 +185,7 @@ func TestPushE2E(t *testing.T) {
 		t.Fatalf("второй заказ ready: %d", status)
 	}
 	drain(t, e)
-	for _, b := range fake.batches()[2:] {
+	for _, b := range fake.batches()[3:] {
 		for _, tok := range b.tokens {
 			if tok == clientDevice {
 				t.Fatal("пуш ушёл на отозванный токен")

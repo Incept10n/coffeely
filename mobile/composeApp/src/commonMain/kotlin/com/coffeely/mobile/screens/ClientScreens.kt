@@ -1,12 +1,19 @@
 package com.coffeely.mobile.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Menu
@@ -37,22 +45,20 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -82,6 +88,7 @@ import com.coffeely.mobile.api.hhmm
 import com.coffeely.mobile.api.isActive
 import com.coffeely.mobile.api.statusRu
 import com.coffeely.mobile.api.waitMinutes
+import com.coffeely.mobile.ui.PlatformBackHandler
 import com.coffeely.mobile.ui.PullRefresh
 import com.coffeely.mobile.ui.ThemeDialog
 import kotlinx.coroutines.delay
@@ -112,6 +119,21 @@ fun ClientFlow(api: ApiClient, onLogout: () -> Unit) {
             placed = found
         }
         PushNav.consume(number)
+    }
+
+    // Системная «назад» ведёт на шаг назад по нашему стеку, а не закрывает
+    // приложение: на экране заказа, в «Моих заказах» и в меню точки. Условия
+    // взаимоисключающие — активен ровно один обработчик.
+    PlatformBackHandler(enabled = placed != null) {
+        placed = null
+        point = null
+        showOrders = false
+    }
+    PlatformBackHandler(enabled = placed == null && showOrders) {
+        showOrders = false
+    }
+    PlatformBackHandler(enabled = placed == null && !showOrders && point != null) {
+        point = null
     }
 
     when {
@@ -175,7 +197,7 @@ private fun PointsScreen(
     var tab by remember { mutableStateOf(HomeTab.LIST) }
     var showAbout by remember { mutableStateOf(false) }
     var showTheme by remember { mutableStateOf(false) }
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    var drawerOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     suspend fun loadPoints() {
@@ -209,17 +231,89 @@ private fun PointsScreen(
     // Закрываем меню и сразу выполняем действие: после навигации этот экран
     // может исчезнуть, и анимация закрытия уже не нужна.
     fun closeDrawer(action: () -> Unit) {
-        scope.launch { drawerState.close() }
+        drawerOpen = false
         action()
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        // Карта занимает весь экран и тянется пальцем; свайп от левого края
-        // открывал бы меню вместо прокрутки карты. Открываем только бургером.
-        gesturesEnabled = false,
-        drawerContent = {
-            ModalDrawerSheet {
+    // Системная «назад» закрывает меню, а не приложение. Встроенный
+    // ModalNavigationDrawer этого не делает: без перехватчика кнопка «назад»
+    // завершала Activity вместе с открытым меню.
+    PlatformBackHandler(enabled = drawerOpen) { drawerOpen = false }
+
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                Column {
+                    TopAppBar(
+                        title = {
+                            Text("coffeely", fontWeight = FontWeight.Bold)
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = { drawerOpen = true }) {
+                                Icon(Icons.Filled.Menu, contentDescription = "Меню")
+                            }
+                        },
+                    )
+                    HomeTabSwitch(selected = tab, onSelect = { tab = it })
+                    error?.let {
+                        Text(
+                            it,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            },
+        ) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                when (tab) {
+                    HomeTab.MAP -> PointsMapTab(
+                        points = points,
+                        onOpenPoint = onOpen,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+
+                    HomeTab.LIST -> PointsList(
+                        points = points,
+                        onOpen = onOpen,
+                        refreshing = refreshing,
+                        onRefresh = { refreshNow() },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                if (loading && points.isEmpty()) {
+                    CircularProgressIndicator(Modifier.align(Alignment.Center))
+                }
+            }
+        }
+
+        // Затемнение и закрытие тапом мимо панели — свой слой, а не встроенный
+        // scrim ModalNavigationDrawer: при gesturesEnabled = false тот глотает
+        // тапы и ничего не делает, поэтому меню закрывалось только пунктом.
+        AnimatedVisibility(
+            visible = drawerOpen,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.32f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { drawerOpen = false },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = drawerOpen,
+            enter = slideInHorizontally { -it },
+            exit = slideOutHorizontally { -it },
+            modifier = Modifier.align(Alignment.CenterStart),
+        ) {
+            ModalDrawerSheet(modifier = Modifier.fillMaxHeight().width(320.dp)) {
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -263,53 +357,6 @@ private fun PointsScreen(
                     tint = MaterialTheme.colorScheme.error,
                 ) {
                     closeDrawer(onLogout)
-                }
-            }
-        },
-    ) {
-        Scaffold(
-            topBar = {
-                Column {
-                    TopAppBar(
-                        title = {
-                            Text("coffeely", fontWeight = FontWeight.Bold)
-                        },
-                        navigationIcon = {
-                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                Icon(Icons.Filled.Menu, contentDescription = "Меню")
-                            }
-                        },
-                    )
-                    HomeTabSwitch(selected = tab, onSelect = { tab = it })
-                    error?.let {
-                        Text(
-                            it,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-            },
-        ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
-                when (tab) {
-                    HomeTab.MAP -> PointsMapTab(
-                        points = points,
-                        onOpenPoint = onOpen,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-
-                    HomeTab.LIST -> PointsList(
-                        points = points,
-                        onOpen = onOpen,
-                        refreshing = refreshing,
-                        onRefresh = { refreshNow() },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                if (loading && points.isEmpty()) {
-                    CircularProgressIndicator(Modifier.align(Alignment.Center))
                 }
             }
         }
@@ -635,6 +682,14 @@ private fun PointScreen(
         line.qty * (item.prep_seconds + addonPrep)
     }
 
+    // Один тап по карточке или по «Добавить» кладёт позицию в заказ:
+    // раньше единственным способом был маленький «+», и заказ собирался
+    // случайно, после того как гость тыкал в название напитка.
+    fun addOne(item: MenuItemDto) {
+        val line = cart[item.id]
+        cart = cart + (item.id to CartLine((line?.qty ?: 0) + 1, line?.addonIds ?: emptySet()))
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -665,52 +720,62 @@ private fun PointScreen(
             )
         },
         bottomBar = {
-            if (totalItems > 0) {
-                // Отдельная поверхность + навбар-инсет: при edge-to-edge три кнопки
-                // Android больше не ложатся поверх цены и кнопки «Заказать».
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    tonalElevation = 3.dp,
+            // Панель видна всегда. Пока корзина пуста — подсказка и неактивная
+            // кнопка: иначе «Заказать» появляется будто из ниоткуда, и гость
+            // ищет кнопку оформления до того, как добавил хоть один напиток.
+            // Отдельная поверхность + навбар-инсет: при edge-to-edge три кнопки
+            // Android не ложатся поверх цены и кнопки «Заказать».
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                tonalElevation = 3.dp,
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
+                    Column(Modifier.weight(1f)) {
+                        if (totalItems == 0) {
+                            Text("Корзина пуста", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "выберите напиток кнопкой «Добавить»",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        } else {
                             Text("${totalMinor / 100} ₽", style = MaterialTheme.typography.titleMedium)
                             Text(
                                 "оплата в кофейне при получении",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    busy = true
-                                    error = null
-                                    api.createOrder(
-                                        point.id,
-                                        cart.map { (menuItemId, line) ->
-                                            OrderItemRef(menuItemId, line.qty, line.addonIds.toList())
-                                        },
-                                    ).fold({ onOrdered(it) }, { error = it.message })
-                                    busy = false
-                                }
+                    }
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                error = null
+                                api.createOrder(
+                                    point.id,
+                                    cart.map { (menuItemId, line) ->
+                                        OrderItemRef(menuItemId, line.qty, line.addonIds.toList())
+                                    },
+                                ).fold({ onOrdered(it) }, { error = it.message })
+                                busy = false
+                            }
+                        },
+                        // Закрытая точка заказ не примет (сервер вернёт point_closed),
+                        // пустая корзина — тоже.
+                        enabled = !busy && point.load.is_open && totalItems > 0,
+                    ) {
+                        Text(
+                            when {
+                                busy -> "Оформляем…"
+                                !point.load.is_open -> "Закрыто"
+                                else -> "Заказать"
                             },
-                            // Закрытая точка заказ не примет (сервер вернёт point_closed).
-                            enabled = !busy && point.load.is_open,
-                        ) {
-                            Text(
-                                when {
-                                    busy -> "Оформляем…"
-                                    !point.load.is_open -> "Закрыто"
-                                    else -> "Заказать"
-                                },
-                            )
-                        }
+                        )
                     }
                 }
             }
@@ -779,7 +844,15 @@ private fun PointScreen(
                     val qty = line?.qty ?: 0
                     val chosen = selectedAddons(item, line)
                     Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                // Тап по самой карточке тоже добавляет напиток —
+                                // наряду с явной кнопкой «Добавить». Вложенные
+                                // кнопки перехватывают свои тапы сами.
+                                .clickable { addOne(item) }
+                                .padding(12.dp),
+                        ) {
                             Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -799,7 +872,19 @@ private fun PointScreen(
                                         )
                                     }
                                 }
-                                if (qty > 0) {
+                                if (qty == 0) {
+                                    // Подписанная кнопка: «+» без подписи не читался
+                                    // как единственный способ собрать заказ.
+                                    FilledTonalButton(onClick = { addOne(item) }) {
+                                        Icon(
+                                            Icons.Filled.Add,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Добавить")
+                                    }
+                                } else {
                                     TextButton(onClick = {
                                         cart = if (qty == 1) {
                                             cart - item.id
@@ -807,12 +892,9 @@ private fun PointScreen(
                                             cart + (item.id to line!!.copy(qty = qty - 1))
                                         }
                                     }) { Text("−") }
+                                    Text("$qty")
+                                    TextButton(onClick = { addOne(item) }) { Text("+") }
                                 }
-                                Text("$qty")
-                                TextButton(onClick = {
-                                    cart = cart + (item.id to
-                                        (line ?: CartLine(0)).copy(qty = qty + 1))
-                                }) { Text("+") }
                             }
                             if (item.addons.isNotEmpty()) {
                                 TextButton(onClick = { addonTarget = item }) {
