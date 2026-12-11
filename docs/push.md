@@ -157,3 +157,25 @@ push-токен, модель устройства и то, что достав�
 передача за пределы РФ, требующая уведомления РКН о трансграничной передаче.
 Если это неприемлемо — RuStore Push как единственный провайдер: данные
 остаются в РФ, но охват ниже (нужен установленный RuStore).
+
+## Фактическая конфигурация (2026-12-11)
+
+| Что | Значение |
+|---|---|
+| Firebase-проект | `coffeely-app` |
+| Android App ID | `1:671898006951:android:6a407e573eb4caf0703282` |
+| Sender ID | `671898006951` |
+| Package | `com.coffeely.mobile` |
+| API key | только в переменной репозитория `COFFEELY_FCM_API_KEY` (публичный, лежит в APK) |
+
+- Секрет: OpenBao `secret/coffeely`, ключи `fcm_project_id` и
+  `fcm_service_account` (JSON сервисного аккаунта целиком). В кластер попадает
+  через `ExternalSecret` → `coffeely-secrets` → файл
+  `/etc/coffeely/fcm/service-account.json`.
+- Переменные CI: `COFFEELY_FCM_PROJECT_ID`, `COFFEELY_FCM_APP_ID`,
+  `COFFEELY_FCM_API_KEY`, `COFFEELY_FCM_SENDER_ID` — заданы 2026-12-11.
+- Сервер: `push включён providers=[fcm]` на обеих репликах с 2026-12-11.
+  OAuth2-токен и `messages:send` проверены вручную: Google принимает подпись
+  сервисного аккаунта, FCM API включён.
+- APK с этим конфигом собирается CI начиная с коммита с этим разделом;
+  предыдущая сборка в S3 была без FCM.
