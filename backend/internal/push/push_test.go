@@ -30,7 +30,7 @@ func TestRender(t *testing.T) {
 	}{
 		{KindNewOrder, "Новый заказ №412", "3 позиции · к 12:15"},
 		{KindOrderReady, "Заказ №412 готов", "Coffee Point · Заберите в течение 10 минут"},
-		{KindCancelled, "Заказ №412 отменён", "закончилось молоко"},
+		{KindCancelled, "Заказ №412 отменён", "Нажмите, чтобы посмотреть причину"},
 		{KindGuestCancel, "Заказ №412 отменён гостем", "Coffee Point · уберите из работы"},
 		{KindUtilized, "Заказ №412 утилизирован", "Вы не забрали заказ вовремя"},
 		{KindDeadline, "Заказ №412 — 2 минуты", "Coffee Point · пора отдавать, окно в 12:15"},
@@ -46,8 +46,15 @@ func TestRender(t *testing.T) {
 		if msg.Body != c.bodyWant {
 			t.Errorf("%s: текст %q, ждали %q", c.kind, msg.Body, c.bodyWant)
 		}
-		if msg.Data["order_id"] != "o-1" || msg.Data["type"] != c.kind {
+		if msg.Data["number"] != "412" || msg.Data["type"] != c.kind {
 			t.Errorf("%s: data неполные: %v", c.kind, msg.Data)
+		}
+		// Внутренний UUID в payload быть не должно: он уходит в Google.
+		if v, ok := msg.Data["order_id"]; ok {
+			t.Errorf("%s: order_id утёк в data: %q", c.kind, v)
+		}
+		if strings.Contains(msg.Tag, p.OrderID) {
+			t.Errorf("%s: order_id утёк в tag: %q", c.kind, msg.Tag)
 		}
 		if msg.TTL <= 0 || msg.Tag == "" {
 			t.Errorf("%s: пустые ttl/tag", c.kind)
@@ -94,8 +101,8 @@ func TestIsDeadToken(t *testing.T) {
 func TestFCMBody(t *testing.T) {
 	s := &fcmSender{projectID: "p", now: time.Now}
 	body := s.body("tok", Message{
-		Title: "Заказ готов", Body: "Заберите", Tag: "order_x",
-		Data: map[string]string{"order_id": "x"},
+		Title: "Заказ готов", Body: "Заберите", Tag: "order_412",
+		Data: map[string]string{"number": "412"},
 	})
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -125,13 +132,16 @@ func TestFCMBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := out.Message
-	if m.Token != "tok" || m.Data["order_id"] != "x" {
+	if m.Token != "tok" || m.Data["number"] != "412" {
 		t.Fatalf("token/data: %+v", m)
+	}
+	if _, ok := m.Data["order_id"]; ok {
+		t.Fatalf("order_id утёк в data: %+v", m.Data)
 	}
 	if m.Android.Priority != "HIGH" || m.Android.TTL != "900s" {
 		t.Fatalf("android: %+v", m.Android)
 	}
-	if m.Android.Notification.ChannelID != "orders" || m.Android.Notification.Tag != "order_x" ||
+	if m.Android.Notification.ChannelID != "orders" || m.Android.Notification.Tag != "order_412" ||
 		m.Android.Notification.Icon != "ic_notification" {
 		t.Fatalf("android.notification: %+v", m.Android.Notification)
 	}

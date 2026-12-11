@@ -106,8 +106,11 @@ func TestPushE2E(t *testing.T) {
 	if !strings.Contains(batches[0].msg.Title, "Новый заказ") {
 		t.Fatalf("заголовок нового заказа: %q", batches[0].msg.Title)
 	}
-	if batches[0].msg.Data["order_id"] != orderID {
-		t.Fatalf("data.order_id: %v", batches[0].msg.Data)
+	if batches[0].msg.Data["number"] == "" {
+		t.Fatalf("data.number пустой: %v", batches[0].msg.Data)
+	}
+	if _, leaked := batches[0].msg.Data["order_id"]; leaked {
+		t.Fatalf("внутренний order_id утёк в data: %v", batches[0].msg.Data)
 	}
 
 	// 2. «В работе» → пушей нет (гостю рано, баристе незачем).

@@ -63,6 +63,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openOrderFrom(intent: Intent?) {
-        PushAndroid.orderIdFromIntent(intent)?.let(PushNav::openOrder)
+        PushAndroid.orderNumberFromIntent(intent)?.let(PushNav::open)
     }
 }

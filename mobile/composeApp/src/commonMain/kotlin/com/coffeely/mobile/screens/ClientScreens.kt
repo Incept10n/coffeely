@@ -100,16 +100,18 @@ fun ClientFlow(api: ApiClient, onLogout: () -> Unit) {
     var placed by remember { mutableStateOf<OrderDto?>(null) }
 
     // Тап по уведомлению «заказ готов» открывает именно этот заказ — из любого
-    // места приложения, в том числе поверх списка точек.
-    val pushOrder by PushNav.pendingOrder.collectAsState()
-    LaunchedEffect(pushOrder) {
-        val id = pushOrder ?: return@LaunchedEffect
-        api.order(id).onSuccess {
+    // места приложения, в том числе поверх списка точек. В пуше только номер,
+    // поэтому заказ ищем в своём списке: детали не покидают РФ.
+    val pushedNumber by PushNav.pendingNumber.collectAsState()
+    LaunchedEffect(pushedNumber) {
+        val number = pushedNumber ?: return@LaunchedEffect
+        api.myOrders().onSuccess { res ->
+            val found = res.orders.firstOrNull { it.number.toString() == number }
             point = null
-            showOrders = false
-            placed = it
+            showOrders = found == null
+            placed = found
         }
-        PushNav.consume(id)
+        PushNav.consume(number)
     }
 
     when {

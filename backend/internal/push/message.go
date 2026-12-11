@@ -11,14 +11,17 @@ import (
 // задним числом без миграции — правильно.
 func render(kind string, p Payload) (Message, bool) {
 	when := slotTime(p)
+	// В Google уходит только публичный номер заказа — он и так написан в шторке.
+	// Внутренний UUID (order_id) остаётся в РФ: приложение по номеру само сходит
+	// за деталями в GET /orders. Тег и collapse_key тоже собираются из номера,
+	// иначе UUID утёк бы через них.
 	data := map[string]string{
-		"type":     kind,
-		"order_id": p.OrderID,
-		"status":   p.Status,
+		"type":   kind,
+		"status": p.Status,
 	}
 	msg := Message{
 		Data: data,
-		Tag:  "order_" + p.OrderID,
+		Tag:  tagFor(kind, p),
 		TTL:  defaultTTL,
 	}
 	if p.Number > 0 {
@@ -38,10 +41,9 @@ func render(kind string, p Payload) (Message, bool) {
 		msg.Body = body
 	case KindCancelled:
 		msg.Title = fmt.Sprintf("Заказ №%d отменён", p.Number)
-		msg.Body = strings.TrimSpace(p.CancelReason)
-		if msg.Body == "" {
-			msg.Body = "Кофейня отменила заказ"
-		}
+		// Причина отмены — свободный текст баристы (до 500 символов). В тело
+		// уведомления она не попадает: приложение покажет её из GET /orders.
+		msg.Body = "Нажмите, чтобы посмотреть причину"
 	case KindGuestCancel:
 		msg.Title = fmt.Sprintf("Заказ №%d отменён гостем", p.Number)
 		msg.Body = joinNonEmpty(p.PointTitle, "уберите из работы")
@@ -52,7 +54,7 @@ func render(kind string, p Payload) (Message, bool) {
 		msg.Title = fmt.Sprintf("Заказ №%d — 2 минуты", p.Number)
 		msg.Body = joinNonEmpty(p.PointTitle, "пора отдавать, окно в "+when)
 		// Дедлайн важнее прочих уведомлений по тому же заказу.
-		msg.Tag = "deadline_" + p.OrderID
+		msg.Tag = tagFor(KindDeadline, p)
 	default:
 		return Message{}, false
 	}
@@ -96,4 +98,14 @@ func joinNonEmpty(parts ...string) string {
 		}
 	}
 	return strings.Join(out, " · ")
+}
+
+// tagFor — ключ замены уведомлений по одному заказу. Внутренний id в тег не
+// попадает: tag и collapse_key уходят в FCM вместе с остальным payload, поэтому
+// собираются из публичного номера (он всё равно есть в тексте шторки).
+func tagFor(kind string, p Payload) string {
+	if p.Number > 0 {
+		return fmt.Sprintf("%s_%d", kind, p.Number)
+	}
+	return kind
 }

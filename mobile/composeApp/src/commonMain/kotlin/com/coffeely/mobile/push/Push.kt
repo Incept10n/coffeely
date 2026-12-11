@@ -32,15 +32,18 @@ expect object Push {
 /**
  * Навигация по тапу уведомления. Экран заказа открывается из любого места
  * приложения — обработчик живёт в ClientFlow.
+ *
+ * Передаётся публичный номер заказа, а не внутренний UUID: UUID не уходит
+ * в Google, поэтому приложение находит заказ в GET /orders по номеру.
  */
 object PushNav {
-    val pendingOrder = MutableStateFlow<String?>(null)
+    val pendingNumber = MutableStateFlow<String?>(null)
 
-    fun openOrder(id: String) {
-        if (id.isNotBlank()) pendingOrder.value = id
+    fun open(number: String) {
+        if (number.isNotBlank()) pendingNumber.value = number
     }
 
-    fun consume(id: String) {
-        if (pendingOrder.value == id) pendingOrder.value = null
+    fun consume(number: String) {
+        if (pendingNumber.value == number) pendingNumber.value = null
     }
 }

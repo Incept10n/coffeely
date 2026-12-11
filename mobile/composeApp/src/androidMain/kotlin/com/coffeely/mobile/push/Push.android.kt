@@ -37,7 +37,7 @@ import kotlin.coroutines.suspendCoroutine
 object PushAndroid {
     private const val CHANNEL_ID = "orders"
     private const val CHANNEL_NAME = "Заказы"
-    private const val EXTRA_ORDER_ID = "coffeely_order_id"
+    private const val EXTRA_ORDER_NUMBER = "coffeely_order_number"
 
     private var appContext: Context? = null
     private var api: ApiClient? = null
@@ -124,17 +124,18 @@ object PushAndroid {
         val title = message.notification?.title ?: message.data["title"]
         val body = message.notification?.body ?: message.data["body"]
         if (title.isNullOrBlank() && body.isNullOrBlank()) return
-        val orderId = message.data["order_id"].orEmpty()
-        post(ctx, title.orEmpty(), body.orEmpty(), orderId)
+        // В payload только публичный номер: внутренний UUID в Google не уходит.
+        val number = message.data["number"].orEmpty()
+        post(ctx, title.orEmpty(), body.orEmpty(), number)
     }
 
-    /** Заказ из тапа по уведомлению (данные приходят extras'ами в интент). */
-    fun orderIdFromIntent(intent: Intent?): String? {
+    /** Номер заказа из тапа по уведомлению (данные приходят extras'ами в интент). */
+    fun orderNumberFromIntent(intent: Intent?): String? {
         intent ?: return null
-        val id = intent.getStringExtra(EXTRA_ORDER_ID)
-            ?: intent.getStringExtra("order_id")
-        intent.removeExtra(EXTRA_ORDER_ID)
-        return id?.takeIf { it.isNotBlank() }
+        val number = intent.getStringExtra(EXTRA_ORDER_NUMBER)
+            ?: intent.getStringExtra("order_number")
+        intent.removeExtra(EXTRA_ORDER_NUMBER)
+        return number?.takeIf { it.isNotBlank() }
     }
 
     // --- внутреннее ---
@@ -187,7 +188,7 @@ object PushAndroid {
         manager.createNotificationChannel(channel)
     }
 
-    private fun post(ctx: Context, title: String, body: String, orderId: String) {
+    private fun post(ctx: Context, title: String, body: String, orderNumber: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
@@ -196,11 +197,11 @@ object PushAndroid {
         }
         val intent = Intent(ctx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (orderId.isNotBlank()) putExtra(EXTRA_ORDER_ID, orderId)
+            if (orderNumber.isNotBlank()) putExtra(EXTRA_ORDER_NUMBER, orderNumber)
         }
         val pending = PendingIntent.getActivity(
             ctx,
-            orderId.hashCode(),
+            orderNumber.hashCode(),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -215,7 +216,7 @@ object PushAndroid {
             .build()
         runCatching {
             NotificationManagerCompat.from(ctx)
-                .notify(orderId.ifBlank { "coffeely" }.hashCode(), notification)
+                .notify(orderNumber.ifBlank { "coffeely" }.hashCode(), notification)
         }
     }
 }
