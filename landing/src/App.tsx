@@ -1018,6 +1018,14 @@ function OwnerBilling() {
     )) {
       return;
     }
+    // Второе подтверждение: заявка уходит в ручную сверку, поэтому владелец
+    // явно подтверждает достоверность данных и принятие оферты для кофеен.
+    if (!window.confirm(
+      "Вы подтверждаете, что указали реальные данные перевода, и принимаете " +
+      "оферту для владельцев кофеен (/offer-owners)?",
+    )) {
+      return;
+    }
     setBusy(point.id);
     setError(null);
     try {
@@ -2112,7 +2120,7 @@ function PointRow({
           <strong>{point.title}</strong>
           {point.address ? <span className="badge"> · {point.address}</span> : null}
           {point.lat == null || point.lng == null ? (
-            <span className="badge"> · не на карте</span>
+            <span className="badge"> · не отображается у клиентов: нет координат</span>
           ) : null}
           {!point.is_active ? <span className="badge"> · выключена</span> : null}
           {status === "pending" ? <span className="badge badge--pending"> · на проверке</span> : null}
