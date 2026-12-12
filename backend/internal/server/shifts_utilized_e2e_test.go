@@ -16,8 +16,8 @@ func seedOwnedPoint(t *testing.T, e *testEnv, ownerID, title string) (pointID, m
 	t.Helper()
 	ctx := context.Background()
 	if err := e.pool.QueryRow(ctx,
-		`INSERT INTO points (title, address, capacity_config, verification_status, owner_id)
-		 VALUES ($1, 'ул. Тестовая 1', '{"work_start":"00:00","work_end":"24:00"}', 'approved', $2)
+		`INSERT INTO points (title, address, capacity_config, verification_status, owner_id, paid_until)
+		 VALUES ($1, 'ул. Тестовая 1', '{"work_start":"00:00","work_end":"24:00"}', 'approved', $2, current_date + 30)
 		 RETURNING id`,
 		title, ownerID,
 	).Scan(&pointID); err != nil {

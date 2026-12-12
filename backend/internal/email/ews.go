@@ -46,20 +46,9 @@ func NewEWS(cfg config.Config) *EWSSender {
 	}
 }
 
-// SendVerificationCode отправляет код подтверждения на to.
-func (s *EWSSender) SendVerificationCode(ctx context.Context, to, code string) error {
-	subject := "Код подтверждения coffeely"
-	html := fmt.Sprintf(`<!doctype html>
-<html lang="ru"><body style="margin:0;padding:24px;background:#f6f1e7;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#2b1d14">
-  <div style="max-width:480px;margin:0 auto;background:#fffaf2;border-radius:16px;padding:28px">
-    <p style="margin:0 0 8px;font-size:22px;font-weight:700">coffeely</p>
-    <p style="margin:0 0 20px;font-size:14px;color:#6b5a4c">кофе к точному времени готовности</p>
-    <p style="margin:0 0 12px;font-size:15px">Код подтверждения email:</p>
-    <p style="margin:0 0 20px;font-size:34px;font-weight:700;letter-spacing:8px">%s</p>
-    <p style="margin:0;font-size:13px;color:#6b5a4c">Если вы не регистрировались в coffeely, просто проигнорируйте письмо.</p>
-  </div>
-</body></html>`, code)
-
+// Send — generic-отправка письма. Нужна напоминаниям об оплате: шаблон
+// собирает вызывающий, транспорт остаётся общим с кодами подтверждения.
+func (s *EWSSender) Send(ctx context.Context, to, subject, html string) error {
 	body := createItemEnvelope(s.cfg, to, subject, html)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.MailEWSURL, bytes.NewReader(body))
@@ -85,6 +74,23 @@ func (s *EWSSender) SendVerificationCode(ctx context.Context, to, code string) e
 		return fmt.Errorf("email: EWS не отправил письмо: %s", snippet(raw))
 	}
 	return nil
+}
+
+// SendVerificationCode отправляет код подтверждения на to.
+func (s *EWSSender) SendVerificationCode(ctx context.Context, to, code string) error {
+	subject := "Код подтверждения coffeely"
+	html := fmt.Sprintf(`<!doctype html>
+<html lang="ru"><body style="margin:0;padding:24px;background:#f6f1e7;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#2b1d14">
+  <div style="max-width:480px;margin:0 auto;background:#fffaf2;border-radius:16px;padding:28px">
+    <p style="margin:0 0 8px;font-size:22px;font-weight:700">coffeely</p>
+    <p style="margin:0 0 20px;font-size:14px;color:#6b5a4c">кофе к точному времени готовности</p>
+    <p style="margin:0 0 12px;font-size:15px">Код подтверждения email:</p>
+    <p style="margin:0 0 20px;font-size:34px;font-weight:700;letter-spacing:8px">%s</p>
+    <p style="margin:0;font-size:13px;color:#6b5a4c">Если вы не регистрировались в coffeely, просто проигнорируйте письмо.</p>
+  </div>
+</body></html>`, code)
+
+	return s.Send(ctx, to, subject, html)
 }
 
 // createItemEnvelope собирает SOAP-запрос CreateItem для одного письма.

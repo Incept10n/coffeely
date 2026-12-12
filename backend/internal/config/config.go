@@ -37,6 +37,16 @@ type Config struct {
 	// Общий секрет: вход без пользователей и ролей. Не задан — админка выключена.
 	AdminCRMSecret string // ADMIN_CRM_SECRET
 
+	// Биллинг: реквизиты для ручного перевода. Показываются владельцу в
+	// кабинете; платёжной интеграции нет, деньги приходят на карту/счёт.
+	BillingCard       string // BILLING_CARD
+	BillingCardHolder string // BILLING_CARD_HOLDER
+	BillingContact    string // BILLING_CONTACT
+	BillingCabinetURL string // BILLING_CABINET_URL
+	// BillingNotify — ежедневные письма-напоминания владельцам. Выключается
+	// без почты (dev) или если рассылка мешает.
+	BillingNotify bool // BILLING_NOTIFY (по умолчанию true)
+
 	// Отправка писем через Exchange Web Services (EWS) с NTLM.
 	// Пароль пуст — подтверждение email выключено (dev): регистрация сразу
 	// выдаёт токены, как раньше. В prod пароль обязателен.
@@ -80,6 +90,12 @@ func Load() (Config, error) {
 		YandexInfoURL:      envOr("YANDEX_INFO_URL", "https://login.yandex.ru/info"),
 
 		AdminCRMSecret: os.Getenv("ADMIN_CRM_SECRET"),
+
+		BillingCard:       os.Getenv("BILLING_CARD"),
+		BillingCardHolder: os.Getenv("BILLING_CARD_HOLDER"),
+		BillingContact:    envOr("BILLING_CONTACT", "coffeely@inceptech.ru"),
+		BillingCabinetURL: envOr("BILLING_CABINET_URL", "https://coffeely.inceptech.ru/owner"),
+		BillingNotify:     envBool("BILLING_NOTIFY", true),
 
 		MailEWSURL:             envOr("MAIL_EWS_URL", "https://mail.inceptech.ru/EWS/Exchange.asmx"),
 		MailUsername:           envOr("MAIL_USERNAME", "coffeely@inceptech.ru"),

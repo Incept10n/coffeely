@@ -477,6 +477,8 @@ function Dashboard({
 
       <PendingPoints secret={secret} />
 
+      <BillingAdmin secret={secret} />
+
       <LegalAcceptances secret={secret} />
 
       <div className="admin__kpis">
@@ -1173,6 +1175,315 @@ function PendingPoints({ secret }: { secret: string }) {
             </tbody>
           </table>
         </div>
+      )}
+    </section>
+  );
+}
+
+/* ------------------------------ Биллинг --------------------------------- */
+
+type AdminBillingPoint = {
+  id: string;
+  title: string;
+  payment_code: string;
+  verification_status: string;
+  paid_until?: string;
+  trial_ends_at?: string;
+  trial_used: boolean;
+  status: "free" | "active" | "trial" | "grace" | "suspended";
+  days_left: number;
+  amount_minor: number;
+};
+
+type AdminBillingPayment = {
+  id: string;
+  point_id: string;
+  point_title: string;
+  owner_email: string;
+  amount_minor: number;
+  period_start: string;
+  period_end: string;
+  status: "claimed" | "confirmed" | "rejected";
+  code: string;
+  comment: string;
+  receipt_no: string;
+  review_note: string;
+  claimed_at: string;
+  reviewed_at: string;
+};
+
+type AdminBillingSummary = {
+  price_minor: number;
+  points_active: number;
+  points_trial: number;
+  points_grace: number;
+  points_suspended: number;
+  points_free: number;
+  claimed: number;
+  overdue: number;
+  mrr_minor: number;
+};
+
+type AdminBilling = {
+  summary: AdminBillingSummary;
+  payments: AdminBillingPayment[];
+  points: AdminBillingPoint[];
+};
+
+const ADMIN_BILLING_LABEL: Record<AdminBillingPoint["status"], string> = {
+  free: "бесплатная",
+  active: "оплачена",
+  trial: "триал",
+  grace: "просрочка",
+  suspended: "не оплачена",
+};
+
+// BillingAdmin — очередь «я оплатил» и сводка. Платёж подтверждается только
+// после сверки перевода по коду точки; ручная отметка тоже с чеком и автором.
+function BillingAdmin({ secret }: { secret: string }) {
+  const [data, setData] = useState<AdminBilling | null>(null);
+  const [filter, setFilter] = useState<"claimed" | "all">("claimed");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api<AdminBilling>(`/internal/admin/billing?status=${filter}`, {
+        headers: { "X-Admin-Secret": secret },
+      });
+      setData(res);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "не удалось загрузить биллинг");
+    } finally {
+      setLoaded(true);
+    }
+  }, [secret, filter]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function confirmPayment(p: AdminBillingPayment) {
+    const receipt = window.prompt("Номер чека из «Моего налога» (можно пусто):", "");
+    if (receipt === null) return;
+    if (!window.confirm(`Подтвердить ${money(p.amount_minor)} от ${p.owner_email}? Точка «${p.point_title}» станет оплаченной.`)) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/internal/admin/payments/${p.id}/confirm`, {
+        body: { receipt_no: receipt, note: "" },
+        headers: { "X-Admin-Secret": secret },
+      });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "не удалось подтвердить платёж");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function rejectPayment(p: AdminBillingPayment) {
+    const note = window.prompt("Причина отклонения (увидит владелец):", "");
+    if (note === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/internal/admin/payments/${p.id}/reject`, {
+        body: { note },
+        headers: { "X-Admin-Secret": secret },
+      });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "не удалось отклонить платёж");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function grantPayment(p: AdminBillingPoint) {
+    const monthsRaw = window.prompt(`Сколько месяцев оплатить для «${p.title}»?`, "1");
+    if (monthsRaw === null) return;
+    const months = Number.parseInt(monthsRaw, 10);
+    if (!Number.isFinite(months) || months < 1 || months > 12) {
+      setError("Период должен быть от 1 до 12 месяцев");
+      return;
+    }
+    const receipt = window.prompt("Номер чека из «Моего налога»:", "");
+    if (receipt === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/internal/admin/points/${p.id}/grant`, {
+        body: { months, receipt_no: receipt, note: "ручная отметка в админке" },
+        headers: { "X-Admin-Secret": secret },
+      });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "не удалось отметить оплату");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const s = data?.summary;
+
+  return (
+    <section className="admin__panel">
+      <div className="admin__panel-head">
+        <h2 className="admin__panel-title">
+          Биллинг{s?.claimed ? ` · заявок: ${s.claimed}` : ""}
+        </h2>
+        <p className="admin__panel-hint">
+          Владелец переводит деньги вручную и пишет код точки в комментарии.
+          Сверьте поступление и подтвердите: только тогда точка включается.
+          1 500 ₽/мес за точку, чек — «Мой налог».
+        </p>
+      </div>
+
+      {error && <p className="owner__error">{error}</p>}
+
+      {s && (
+        <div className="admin__kpis">
+          <Kpi label="MRR" value={money(s.mrr_minor)} hint={`${s.points_active} оплаченных точек × ${money(s.price_minor)}`} />
+          <Kpi label="Триал" value={numFmt.format(s.points_trial)} hint="первый месяц бесплатно" />
+          <Kpi
+            label="Просрочка"
+            value={numFmt.format(s.overdue)}
+            hint={`грейс ${s.points_grace} · отключено ${s.points_suspended}`}
+            tone={s.overdue > 0 ? "warn" : "good"}
+          />
+          <Kpi
+            label="Заявки"
+            value={numFmt.format(s.claimed)}
+            hint="ждут подтверждения"
+            tone={s.claimed > 0 ? "warn" : "good"}
+          />
+        </div>
+      )}
+
+      <div className="admin__seg">
+        <button
+          type="button"
+          className={filter === "claimed" ? "admin__seg-btn admin__seg-btn--on" : "admin__seg-btn"}
+          onClick={() => setFilter("claimed")}
+        >
+          Заявки
+        </button>
+        <button
+          type="button"
+          className={filter === "all" ? "admin__seg-btn admin__seg-btn--on" : "admin__seg-btn"}
+          onClick={() => setFilter("all")}
+        >
+          Все платежи
+        </button>
+        <button type="button" className="button button--ghost" disabled={busy} onClick={() => void load()}>
+          Обновить
+        </button>
+      </div>
+
+      {!loaded ? (
+        <p className="owner__hint">Загружаем биллинг…</p>
+      ) : data && data.payments.length > 0 ? (
+        <div className="admin__table-wrap">
+          <table className="admin__table">
+            <thead>
+              <tr>
+                <th>Точка / владелец</th>
+                <th>Период</th>
+                <th>Сумма</th>
+                <th>Статус</th>
+                <th>Действие</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.payments.map((p) => (
+                <tr key={p.id}>
+                  <td>
+                    <strong>{p.point_title}</strong>
+                    <div className="admin__sub">{p.owner_email}</div>
+                    <div className="admin__sub">
+                      код {p.code || "—"} · заявка {p.claimed_at.slice(0, 16)}
+                    </div>
+                    {p.comment ? <div className="admin__sub">«{p.comment}»</div> : null}
+                    {p.receipt_no ? <div className="admin__sub">чек {p.receipt_no}</div> : null}
+                    {p.review_note ? <div className="admin__sub">{p.review_note}</div> : null}
+                  </td>
+                  <td className="admin__sub">
+                    {p.period_start} — {p.period_end}
+                  </td>
+                  <td>{money(p.amount_minor)}</td>
+                  <td className="admin__sub">
+                    {p.status === "claimed" ? "на проверке" : p.status === "confirmed" ? "подтверждён" : "отклонён"}
+                  </td>
+                  <td>
+                    {p.status === "claimed" ? (
+                      <div className="admin__row-actions">
+                        <button type="button" className="button" disabled={busy} onClick={() => void confirmPayment(p)}>
+                          Подтвердить
+                        </button>
+                        <button type="button" className="button button--ghost" disabled={busy} onClick={() => void rejectPayment(p)}>
+                          Отклонить
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="admin__sub">обработан</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="owner__hint">
+          {filter === "claimed" ? "Заявок нет — все платежи обработаны." : "Платежей пока нет."}
+        </p>
+      )}
+
+      <h3 className="admin__panel-title" style={{ marginTop: 24 }}>
+        Точки
+      </h3>
+      {data && data.points.length > 0 ? (
+        <div className="admin__table-wrap">
+          <table className="admin__table">
+            <thead>
+              <tr>
+                <th>Точка</th>
+                <th>Код</th>
+                <th>Статус</th>
+                <th>Оплачено до</th>
+                <th>Действие</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.points.map((p) => (
+                <tr key={p.id}>
+                  <td>
+                    <strong>{p.title}</strong>
+                    <div className="admin__sub">{p.verification_status === "approved" ? "адрес проверен" : "на модерации"}</div>
+                  </td>
+                  <td className="admin__sub">{p.payment_code}</td>
+                  <td className="admin__sub">
+                    {ADMIN_BILLING_LABEL[p.status]}
+                    {p.status === "grace" || p.status === "suspended" ? ` (${p.days_left} дн.)` : ""}
+                  </td>
+                  <td className="admin__sub">{p.paid_until || "—"}{p.trial_ends_at ? ` · триал до ${p.trial_ends_at}` : ""}</td>
+                  <td>
+                    <button type="button" className="button button--ghost" disabled={busy} onClick={() => void grantPayment(p)}>
+                      Отметить оплату
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="owner__hint">Точек с владельцем пока нет.</p>
       )}
     </section>
   );
