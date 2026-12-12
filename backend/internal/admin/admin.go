@@ -36,8 +36,9 @@ var (
 // Point — точка кофейни владельца.
 //
 // VerificationStatus — состояние модерации адреса: pending (на проверке),
-// approved (подтверждена, видна гостям) или rejected (отклонена с причиной
-// в VerificationNote). Владелец видит статус, гости — только approved.
+// approved (подтверждена) или rejected (отклонена с причиной в
+// VerificationNote). Владелец видит статус. Гостям точка доступна только при
+// approved и оплате (или первом бесплатном месяце) — гейт billing.ServeCond.
 type Point struct {
 	ID                      string          `json:"id"`
 	Title                   string          `json:"title"`
@@ -121,8 +122,9 @@ type Store struct {
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 // CreatePoint — точка + меню одной транзакцией. Точка создаётся в статусе
-// pending: адрес и пин проверит модератор во внутренней админке, только после
-// этого она появится у гостей.
+// pending: адрес и пин проверит модератор во внутренней админке. Появление у
+// гостей — только после подтверждения адреса и активации первого месяца или
+// оплаты (гейт billing.ServeCond).
 func (s *Store) CreatePoint(ctx context.Context, ownerID, title, address string, lat, lng *float64, capacity json.RawMessage, menu []MenuItem) (Point, error) {
 	var p Point
 	tx, err := s.pool.Begin(ctx)

@@ -1156,13 +1156,7 @@ function OwnerBilling() {
                         <div className="billing__pay-sub">код {p.payment_code}</div>
                       </div>
                       <a className="button button--ghost" href={`/owner/billing?point=${p.id}`}>
-                        {p.status === "active"
-                          ? "Продлить"
-                          : p.verification_status !== "approved"
-                            ? "Подробнее"
-                            : p.trial_used
-                              ? "Оплатить"
-                              : "Активировать"}
+                        Оплатить
                       </a>
                     </div>
                   ))}
@@ -1341,7 +1335,7 @@ function OwnerCabinet() {
       title={brand || "Личный кабинет"}
       subtitle={
         points.length === 0
-          ? "Создайте первую точку — после проверки адреса (обычно 1–2 дня) она появится в приложении у гостей."
+          ? "Создайте первую точку — после проверки адреса (обычно 1–2 дня) останется включить первый месяц, и точка появится у гостей."
           : `${brand ? `${brand} · ` : ""}Точек: ${points.length} · бариста: ${baristas.length}`
       }
       onLogout={() => {
@@ -1748,7 +1742,7 @@ function AddPointForm({
         menu: [emptyMenuRow()],
       }));
       setOpen(false);
-      await onCreated("Точка создана и отправлена на проверку (обычно 1–2 дня) — после подтверждения адреса появится в приложении.");
+      await onCreated("Точка создана и отправлена на проверку (обычно 1–2 дня). После подтверждения адреса включите первый месяц — и точка появится у гостей.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "ошибка сети");
     } finally {
@@ -1763,7 +1757,8 @@ function AddPointForm({
           <p className="owner__add-point-title">Новая точка</p>
           <p className="owner__add-point-note">
             Название, адрес и пин на карте, часы работы и меню. После проверки
-            адреса точка появится в приложении. Обычно проверка занимает 1–2 дня.
+            адреса (обычно 1–2 дня) включите первый месяц — точка появится в
+            приложении.
           </p>
         </div>
         <button type="button" className="button button--accent" onClick={() => setOpen(true)}>
@@ -2048,7 +2043,6 @@ function PointRow({
   const [menuOpen, setMenuOpen] = useState(false);
   const [resubmitBusy, setResubmitBusy] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [trialBusy, setTrialBusy] = useState(false);
   const cap = point.capacity_config ?? {
     work_start: "08:00",
     work_end: "20:00",
@@ -2057,26 +2051,6 @@ function PointRow({
   };
   const status = point.verification_status ?? "approved";
 
-  async function startTrial() {
-    if (!window.confirm(
-      `Включить первый месяц бесплатно для точки «${point.title}»? Он даётся один раз на точку.`,
-    )) {
-      return;
-    }
-    setTrialBusy(true);
-    try {
-      await api(`/admin/points/${point.id}/trial`, {
-        method: "POST",
-        token: loadTokens()?.access,
-      });
-      await onChanged("Первый месяц бесплатно включён — точка работает для гостей.");
-    } catch (err) {
-      await onChanged(err instanceof Error ? err.message : "не удалось включить пробный месяц");
-    } finally {
-      setTrialBusy(false);
-    }
-  }
-
   async function resubmit() {
     setResubmitBusy(true);
     try {
@@ -2084,7 +2058,7 @@ function PointRow({
         method: "POST",
         token: loadTokens()?.access,
       });
-      await onChanged("Точка снова отправлена на проверку (обычно 1–2 дня) — появится в приложении после подтверждения.");
+      await onChanged("Точка снова отправлена на проверку (обычно 1–2 дня) — после подтверждения адреса включите первый месяц.");
     } catch (err) {
       await onChanged(err instanceof Error ? err.message : "не удалось отправить на проверку");
     } finally {
@@ -2136,29 +2110,16 @@ function PointRow({
             <span className="badge badge--pending"> · оплата просрочена</span>
           ) : null}
           {point.billing_status === "suspended" && status === "approved" ? (
-            <span className="badge badge--rejected"> · не оплачена</span>
+            <span className={point.trial_used ? "badge badge--rejected" : "badge badge--pending"}>
+              {point.trial_used ? " · не оплачена" : " · первый месяц не активирован"}
+            </span>
           ) : null}
         </div>
         <div className="owner__point-actions">
           {status === "approved" ? (
-            point.billing_status === "active" ? (
-              <a className="button button--ghost" href={`/owner/billing?point=${point.id}`}>
-                Оплата
-              </a>
-            ) : point.trial_used ? (
-              <a className="button button--accent" href={`/owner/billing?point=${point.id}`}>
-                Оплатить
-              </a>
-            ) : (
-              <button
-                type="button"
-                className="button"
-                disabled={trialBusy}
-                onClick={() => void startTrial()}
-              >
-                {trialBusy ? "Включаем…" : "Первый месяц бесплатно"}
-              </button>
-            )
+            <a className="button button--ghost" href={`/owner/billing?point=${point.id}`}>
+              Оплатить
+            </a>
           ) : null}
           <button
             type="button"
@@ -2193,8 +2154,8 @@ function PointRow({
       </p>
       {status === "pending" && (
         <p className="owner__hint owner__hint--tight">
-          Проверяем адрес и пин на карте — обычно 1–2 дня. После подтверждения
-          точка появится в приложении у гостей.
+          Проверяем адрес и пин на карте — обычно 1–2 дня. После проверки
+          останется включить первый месяц, и точка появится у гостей.
         </p>
       )}
       {status === "rejected" && (
