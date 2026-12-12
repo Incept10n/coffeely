@@ -109,7 +109,7 @@ type OwnerBarista struct {
 // бариста (или гость) отменил заказ.
 type OwnerCancellation struct {
 	ID         string `json:"id"`
-	Number     int64  `json:"number"`
+	Number     string `json:"number"`
 	PointTitle string `json:"point_title"`
 	Reason     string `json:"reason"`
 	TotalMinor int64  `json:"total_minor"`

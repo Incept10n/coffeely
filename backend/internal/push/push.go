@@ -9,6 +9,7 @@
 package push
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -80,15 +81,45 @@ type Sender interface {
 
 // Payload — факты события в outbox. Текст уведомления из них собирает render.
 type Payload struct {
-	OrderID      string    `json:"order_id"`
-	Number       int64     `json:"number"`
-	Status       string    `json:"status"`
-	PointID      string    `json:"point_id"`
-	PointTitle   string    `json:"point_title"`
-	Timezone     string    `json:"timezone"`
-	CancelReason string    `json:"cancel_reason"`
-	SlotStart    time.Time `json:"slot_start"`
-	Items        int       `json:"items"`
+	OrderID      string        `json:"order_id"`
+	Number       PayloadNumber `json:"number"`
+	Status       string        `json:"status"`
+	PointID      string        `json:"point_id"`
+	PointTitle   string        `json:"point_title"`
+	Timezone     string        `json:"timezone"`
+	CancelReason string        `json:"cancel_reason"`
+	SlotStart    time.Time     `json:"slot_start"`
+	Items        int           `json:"items"`
+}
+
+// PayloadNumber — номер заказа в payload задания outbox.
+//
+// Миграция 000020 перевела номер из сквозного bigint в строку «LnLn». Задания,
+// поставленные в очередь до деплоя, хранят номер числом, поэтому разбор
+// принимает оба вида: уже принятое уведомление не должно потеряться из-за
+// смены формата.
+type PayloadNumber string
+
+func (n *PayloadNumber) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
+		*n = ""
+		return nil
+	}
+	if data[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*n = PayloadNumber(s)
+		return nil
+	}
+	var num json.Number
+	if err := json.Unmarshal(data, &num); err != nil {
+		return err
+	}
+	*n = PayloadNumber(num.String())
+	return nil
 }
 
 // Service — всё сразу: реестр устройств, очередь и отправка.
@@ -314,7 +345,7 @@ func (s *Service) NotifyOrderEvent(ctx context.Context, tx pgx.Tx, ev orders.Eve
 
 	base := Payload{
 		OrderID:    ev.Order.ID,
-		Number:     ev.Order.Number,
+		Number:     PayloadNumber(ev.Order.Number),
 		Status:     ev.Order.Status,
 		PointID:    ev.Order.PointID,
 		PointTitle: pointTitle,

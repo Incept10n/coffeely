@@ -75,7 +75,7 @@ var allowedTransitions = map[string]map[string]bool{
 // Order — заказ как он уходит в API.
 type Order struct {
 	ID         string    `json:"id"`
-	Number     int64     `json:"number"`
+	Number     string    `json:"number"`
 	PointID    string    `json:"point_id"`
 	PointTitle string    `json:"point_title,omitempty"`
 	ClientID   string    `json:"client_id"`
@@ -251,12 +251,27 @@ func (s *Store) Create(ctx context.Context, pointID, clientID string, items []Cr
 		SlotStart: plan.Start, SlotEnd: plan.End, Deadline: plan.Deadline,
 		AcceptBy: acceptBy, TotalMinor: total,
 	}
-	err = tx.QueryRow(ctx, `
-		INSERT INTO orders (point_id, client_id, status, pickup_slot_start, pickup_slot_end, deadline_at, accept_by_at, total_minor)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id, order_number, created_at`,
-		pointID, clientID, StatusPaid, plan.Start, plan.End, plan.Deadline, o.AcceptBy, total,
-	).Scan(&o.ID, &o.Number, &o.CreatedAt)
+	// Номер случайный (LnLn), поэтому вставка идёт с ON CONFLICT: занятый номер
+	// не роняет транзакцию, а просто берётся следующий. После 40 занятых
+	// четырёхсимвольных попыток формат расширяется до LnLnLn, чтобы база
+	// никогда не «залипла» на исчерпанном пространстве.
+	for attempt := 0; attempt < 100; attempt++ {
+		o.Number = newOrderNumber(2 + attempt/40)
+		err = tx.QueryRow(ctx, `
+			INSERT INTO orders (point_id, client_id, status, pickup_slot_start, pickup_slot_end, deadline_at, accept_by_at, total_minor, order_number)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			ON CONFLICT (order_number) DO NOTHING
+			RETURNING id, created_at`,
+			pointID, clientID, StatusPaid, plan.Start, plan.End, plan.Deadline, o.AcceptBy, total, o.Number,
+		).Scan(&o.ID, &o.CreatedAt)
+		if err == pgx.ErrNoRows {
+			continue
+		}
+		break
+	}
+	if o.ID == "" {
+		return Order{}, fmt.Errorf("orders: insert: no free order number")
+	}
 	if err != nil {
 		return Order{}, fmt.Errorf("orders: insert: %w", err)
 	}
@@ -476,7 +491,7 @@ func (s *Store) CancelByClient(ctx context.Context, orderID, clientID, reason st
 	defer tx.Rollback(ctx)
 
 	var current, ownerID, orderPointID string
-	var orderNumber int64
+	var orderNumber string
 	err = tx.QueryRow(ctx,
 		`SELECT status, client_id, point_id, order_number FROM orders WHERE id = $1 FOR UPDATE`, orderID,
 	).Scan(&current, &ownerID, &orderPointID, &orderNumber)
@@ -541,7 +556,7 @@ func (s *Store) Transition(ctx context.Context, orderID, actorID, next, reason s
 	defer tx.Rollback(ctx)
 
 	var current, pointID, clientID string
-	var orderNumber int64
+	var orderNumber string
 	var slotStart time.Time
 	var readyAt *time.Time
 	var cancelEnabled bool

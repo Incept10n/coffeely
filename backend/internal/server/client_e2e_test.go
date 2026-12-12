@@ -120,7 +120,13 @@ func TestClientFlowE2E(t *testing.T) {
 	if resp["status"] != "paid" {
 		t.Fatalf("статус нового заказа: %v", resp["status"])
 	}
-	if resp["number"].(float64) < 1 {
+	// номер заказа — публичный LnLn («K7M2»): случайный, а не сквозной счётчик
+	number, _ := resp["number"].(string)
+	if len(number) != 4 ||
+		number[1] < '0' || number[1] > '9' ||
+		number[3] < '0' || number[3] > '9' ||
+		number[0] < 'A' || number[0] > 'Z' ||
+		number[2] < 'A' || number[2] > 'Z' {
 		t.Fatalf("номер заказа: %v", resp["number"])
 	}
 	slotStart := parseTime(t, resp["pickup_slot_start"])

@@ -111,7 +111,8 @@ data class OrderItemDto(
 @Serializable
 data class OrderDto(
     val id: String,
-    val number: Long,
+    // Публичный номер вида LnLn («K7M2»): случайный, не раскрывает объём точки.
+    val number: String,
     val point_id: String,
     val point_title: String = "",
     val client_id: String = "",
@@ -137,7 +138,7 @@ data class OrdersResponse(val orders: List<OrderDto> = emptyList())
 @Serializable
 data class QueueEntryDto(
     val id: String,
-    val number: Long,
+    val number: String,
     val point_id: String,
     val status: String,
     val pickup_slot_start: String,

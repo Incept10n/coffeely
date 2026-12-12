@@ -113,7 +113,7 @@ fun ClientFlow(api: ApiClient, onLogout: () -> Unit) {
     LaunchedEffect(pushedNumber) {
         val number = pushedNumber ?: return@LaunchedEffect
         api.myOrders().onSuccess { res ->
-            val found = res.orders.firstOrNull { it.number.toString() == number }
+            val found = res.orders.firstOrNull { it.number == number }
             point = null
             showOrders = found == null
             placed = found

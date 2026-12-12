@@ -383,7 +383,7 @@ func (h *Handlers) Queue(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// urgency — «№412 — к 8:41, делать сейчас».
+// urgency — «№K7M2 — к 8:41, делать сейчас».
 func urgency(d time.Duration) string {
 	switch {
 	case d < 0:

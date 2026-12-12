@@ -95,7 +95,7 @@ type CancelReason = { reason: string; count: number; total_minor: number };
 
 type Cancellation = {
   id: string;
-  number: number;
+  number: string;
   point_title: string;
   reason: string;
   total_minor: number;

@@ -24,34 +24,34 @@ func render(kind string, p Payload) (Message, bool) {
 		Tag:  tagFor(kind, p),
 		TTL:  defaultTTL,
 	}
-	if p.Number > 0 {
-		msg.Data["number"] = fmt.Sprintf("%d", p.Number)
+	if p.Number != "" {
+		msg.Data["number"] = string(p.Number)
 	}
 
 	switch kind {
 	case KindNewOrder:
-		msg.Title = fmt.Sprintf("Новый заказ №%d", p.Number)
+		msg.Title = fmt.Sprintf("Новый заказ №%s", p.Number)
 		msg.Body = joinNonEmpty(itemsText(p.Items), "к "+when)
 	case KindOrderReady:
-		msg.Title = fmt.Sprintf("Заказ №%d готов", p.Number)
+		msg.Title = fmt.Sprintf("Заказ №%s готов", p.Number)
 		body := "Заберите в течение 10 минут"
 		if p.PointTitle != "" {
 			body = p.PointTitle + " · " + body
 		}
 		msg.Body = body
 	case KindCancelled:
-		msg.Title = fmt.Sprintf("Заказ №%d отменён", p.Number)
+		msg.Title = fmt.Sprintf("Заказ №%s отменён", p.Number)
 		// Причина отмены — свободный текст баристы (до 500 символов). В тело
 		// уведомления она не попадает: приложение покажет её из GET /orders.
 		msg.Body = "Нажмите, чтобы посмотреть причину"
 	case KindGuestCancel:
-		msg.Title = fmt.Sprintf("Заказ №%d отменён гостем", p.Number)
+		msg.Title = fmt.Sprintf("Заказ №%s отменён гостем", p.Number)
 		msg.Body = joinNonEmpty(p.PointTitle, "уберите из работы")
 	case KindUtilized:
-		msg.Title = fmt.Sprintf("Заказ №%d утилизирован", p.Number)
+		msg.Title = fmt.Sprintf("Заказ №%s утилизирован", p.Number)
 		msg.Body = "Вы не забрали заказ вовремя"
 	case KindDeadline:
-		msg.Title = fmt.Sprintf("Заказ №%d — 2 минуты", p.Number)
+		msg.Title = fmt.Sprintf("Заказ №%s — 2 минуты", p.Number)
 		msg.Body = joinNonEmpty(p.PointTitle, "пора отдавать, окно в "+when)
 		// Дедлайн важнее прочих уведомлений по тому же заказу.
 		msg.Tag = tagFor(KindDeadline, p)
@@ -104,8 +104,8 @@ func joinNonEmpty(parts ...string) string {
 // попадает: tag и collapse_key уходят в FCM вместе с остальным payload, поэтому
 // собираются из публичного номера (он всё равно есть в тексте шторки).
 func tagFor(kind string, p Payload) string {
-	if p.Number > 0 {
-		return fmt.Sprintf("%s_%d", kind, p.Number)
+	if p.Number != "" {
+		return fmt.Sprintf("%s_%s", kind, p.Number)
 	}
 	return kind
 }

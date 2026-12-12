@@ -873,13 +873,28 @@ p {
 
 .field--check {
   flex-direction: row;
-  align-items: center;
+  /* Пояснение к галочке — часто две-три строки, поэтому галочка прижата к
+     первой строке, а не к середине абзаца. */
+  align-items: flex-start;
   gap: 10px;
+  cursor: pointer;
 }
 
+/* Настройки вроде «разрешить отмену» включаются одним тапом — галочка должна
+   быть крупной, а не системной 13 пикселей рядом с длинным пояснением. */
 .field--check input {
-  width: auto;
+  /* Сбрасываем оформление текстового поля: чекбоксу не нужны паддинг, рамка
+     и фон, иначе галочка утопает в квадрате 40×40. */
+  width: 20px;
+  height: 20px;
+  flex: none;
+  margin: 1px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
   accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .owner__secret {

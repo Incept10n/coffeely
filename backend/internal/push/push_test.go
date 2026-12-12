@@ -19,7 +19,7 @@ import (
 func TestRender(t *testing.T) {
 	slot := time.Date(2026, 12, 7, 12, 15, 0, 0, time.FixedZone("MSK", 3*3600))
 	p := Payload{
-		OrderID: "o-1", Number: 412, PointTitle: "Coffee Point", Timezone: "Europe/Moscow",
+		OrderID: "o-1", Number: "K7M2", PointTitle: "Coffee Point", Timezone: "Europe/Moscow",
 		SlotStart: slot, Items: 3, CancelReason: "закончилось молоко",
 	}
 
@@ -28,12 +28,12 @@ func TestRender(t *testing.T) {
 		titleWant string
 		bodyWant  string
 	}{
-		{KindNewOrder, "Новый заказ №412", "3 позиции · к 12:15"},
-		{KindOrderReady, "Заказ №412 готов", "Coffee Point · Заберите в течение 10 минут"},
-		{KindCancelled, "Заказ №412 отменён", "Нажмите, чтобы посмотреть причину"},
-		{KindGuestCancel, "Заказ №412 отменён гостем", "Coffee Point · уберите из работы"},
-		{KindUtilized, "Заказ №412 утилизирован", "Вы не забрали заказ вовремя"},
-		{KindDeadline, "Заказ №412 — 2 минуты", "Coffee Point · пора отдавать, окно в 12:15"},
+		{KindNewOrder, "Новый заказ №K7M2", "3 позиции · к 12:15"},
+		{KindOrderReady, "Заказ №K7M2 готов", "Coffee Point · Заберите в течение 10 минут"},
+		{KindCancelled, "Заказ №K7M2 отменён", "Нажмите, чтобы посмотреть причину"},
+		{KindGuestCancel, "Заказ №K7M2 отменён гостем", "Coffee Point · уберите из работы"},
+		{KindUtilized, "Заказ №K7M2 утилизирован", "Вы не забрали заказ вовремя"},
+		{KindDeadline, "Заказ №K7M2 — 2 минуты", "Coffee Point · пора отдавать, окно в 12:15"},
 	}
 	for _, c := range cases {
 		msg, ok := render(c.kind, p)
@@ -46,7 +46,7 @@ func TestRender(t *testing.T) {
 		if msg.Body != c.bodyWant {
 			t.Errorf("%s: текст %q, ждали %q", c.kind, msg.Body, c.bodyWant)
 		}
-		if msg.Data["number"] != "412" || msg.Data["type"] != c.kind {
+		if msg.Data["number"] != "K7M2" || msg.Data["type"] != c.kind {
 			t.Errorf("%s: data неполные: %v", c.kind, msg.Data)
 		}
 		// Внутренний UUID в payload быть не должно: он уходит в Google.
@@ -66,7 +66,7 @@ func TestRender(t *testing.T) {
 	}
 
 	// Пустая причина отмены — человеческий текст, а не пустое уведомление.
-	if msg, _ := render(KindCancelled, Payload{Number: 7}); msg.Body == "" {
+	if msg, _ := render(KindCancelled, Payload{Number: "K7M2"}); msg.Body == "" {
 		t.Fatal("отмена без причины: пустой текст")
 	}
 }
@@ -289,4 +289,24 @@ func mustPKCS8(t *testing.T, key *rsa.PrivateKey) []byte {
 		t.Fatal(err)
 	}
 	return der
+}
+
+// Payload из outbox до миграции 000020 хранил номер числом. Такой разбор
+// должен работать: иначе задания, поставленные перед деплоем, потеряются.
+func TestPayloadNumberUnmarshal(t *testing.T) {
+	cases := map[string]string{
+		`{"number":"K7M2"}`: "K7M2",
+		`{"number":412}`:    "412",
+		`{"number":null}`:   "",
+		`{}`:                "",
+	}
+	for raw, want := range cases {
+		var p Payload
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if string(p.Number) != want {
+			t.Errorf("%s: номер %q, ждали %q", raw, p.Number, want)
+		}
+	}
 }

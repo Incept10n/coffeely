@@ -147,13 +147,13 @@ func TestSuperadminAnalyticsDataE2E(t *testing.T) {
 	mustQuery(&menuID, `INSERT INTO menu_items (point_id, title, price_minor, prep_seconds)
 		VALUES ($1, 'Капучино', 30000, 180) RETURNING id`, pointID)
 
-	mkOrder := func(status string, total int, deadlineAgo, outAgo string) string {
+	mkOrder := func(number, status string, total int, deadlineAgo, outAgo string) string {
 		var id string
 		mustQuery(&id, `INSERT INTO orders
-			(point_id, client_id, status, pickup_slot_start, pickup_slot_end, deadline_at, total_minor)
+			(point_id, client_id, status, pickup_slot_start, pickup_slot_end, deadline_at, total_minor, order_number)
 			VALUES ($1, $2, $3::order_status, now() - interval '3 hours', now(),
-			        now() - $4::interval, $5)
-			RETURNING id`, pointID, clientID, status, deadlineAgo, total)
+			        now() - $4::interval, $5, $6)
+			RETURNING id`, pointID, clientID, status, deadlineAgo, total, number)
 		if outAgo != "" {
 			mustExec(`INSERT INTO order_events (order_id, event, at, actor_id)
 				VALUES ($1, 'in_production', now() - interval '2 hours', $2),
@@ -165,11 +165,11 @@ func TestSuperadminAnalyticsDataE2E(t *testing.T) {
 	}
 
 	// Вовремя: дедлайн час назад, выдан два часа назад.
-	o1 := mkOrder("given_out", 60000, "1 hour", "2 hours")
+	o1 := mkOrder("K1A2", "given_out", 60000, "1 hour", "2 hours")
 	// С опозданием на 30 минут.
-	o2 := mkOrder("given_out", 30000, "1 hour", "30 minutes")
+	o2 := mkOrder("K1A3", "given_out", 30000, "1 hour", "30 minutes")
 	// Отменён.
-	_ = mkOrder("cancelled", 25000, "1 hour", "")
+	_ = mkOrder("K1A4", "cancelled", 25000, "1 hour", "")
 
 	mustExec(`INSERT INTO order_items (order_id, menu_item_id, qty, price_minor)
 		VALUES ($1, $3, 2, 30000), ($2, $3, 1, 30000)`, o1, o2, menuID)
