@@ -1927,3 +1927,73 @@ p {
   gap: 8px;
   margin: 16px 0;
 }
+
+/* ------------------------------ Биллинг --------------------------------- */
+
+.billing__code {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0;
+  padding: 14px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 14px;
+  background: #fff;
+}
+
+.billing__code-value {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.billing__history {
+  display: grid;
+  gap: 10px;
+}
+
+.billing__pay {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  padding: 12px 16px;
+}
+
+.billing__pay-main {
+  min-width: 0;
+}
+
+.billing__pay-sub {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.billing__pay-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.billing__pay .owner__hint {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+}
+
+@media (min-width: 720px) {
+  .billing__pay {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 4px 16px;
+  }
+
+  .billing__pay-side {
+    margin-top: 0;
+    margin-left: auto;
+  }
+}

@@ -101,7 +101,8 @@ func (s *Store) OwnerPayments(ctx context.Context, ownerID string) ([]Payment, e
 	rows, err := s.pool.Query(ctx, `
 		SELECT pm.id, pm.point_id, p.title, pm.amount_minor,
 		       pm.period_start::text, pm.period_end::text, pm.status, pm.code,
-		       pm.comment, pm.receipt_no, pm.review_note,
+		       pm.comment, pm.receipt_no,
+		       CASE WHEN pm.status = 'rejected' THEN pm.review_note ELSE '' END,
 		       pm.claimed_at::text, COALESCE(pm.reviewed_at::text, '')
 		FROM payments pm
 		JOIN points p ON p.id = pm.point_id

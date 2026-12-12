@@ -137,6 +137,7 @@ export default function App() {
   const path = window.location.pathname;
   if (path.startsWith("/admin")) return <AdminPanel />;
   if (path.startsWith("/owner/register")) return <OwnerRegister />;
+  if (path.startsWith("/owner/billing")) return <OwnerBilling />;
   if (path.startsWith("/owner/analytics")) return <OwnerAnalytics />;
   if (path.startsWith("/owner")) return <OwnerCabinet />;
   if (path.startsWith("/offer-owners")) return <LegalPage kind="offer-owners" fallbackTitle="Публичная оферта для владельцев кофеен" />;
@@ -805,10 +806,29 @@ type BillingOverview = {
   payments: BillingPayment[];
 };
 
-const PAYMENT_STATUS: Record<BillingPayment["status"], string> = {
-  claimed: "заявка на проверке",
-  confirmed: "подтверждён",
-  rejected: "отклонён",
+// Даты биллинга приходят как YYYY-MM-DD; владельцу показываем привычное
+// ДД.ММ.ГГГГ. Период — месяц, который оплачивает платёж.
+function fmtDate(value?: string): string {
+  if (!value) return "";
+  const [y, m, d] = value.slice(0, 10).split("-");
+  if (!y || !m || !d) return value;
+  return `${d}.${m}.${y}`;
+}
+
+function fmtPeriod(start: string, end: string): string {
+  return `${fmtDate(start)} — ${fmtDate(end)}`;
+}
+
+const PAYMENT_LABEL: Record<BillingPayment["status"], string> = {
+  claimed: "на проверке",
+  confirmed: "оплачено",
+  rejected: "отклонено",
+};
+
+const PAYMENT_TONE: Record<BillingPayment["status"], string> = {
+  claimed: "badge badge--pending",
+  confirmed: "badge badge--approved",
+  rejected: "badge badge--rejected",
 };
 
 function billingLabel(p: BillingPoint): string {
@@ -816,13 +836,15 @@ function billingLabel(p: BillingPoint): string {
     case "free":
       return "бесплатная точка";
     case "active":
-      return p.paid_until ? `оплачена до ${p.paid_until}` : "оплачена";
+      return p.paid_until ? `оплачена до ${fmtDate(p.paid_until)}` : "оплачена";
     case "trial":
-      return p.trial_ends_at ? `пробный месяц до ${p.trial_ends_at}` : "пробный месяц";
+      return p.trial_ends_at
+        ? `первый месяц бесплатно до ${fmtDate(p.trial_ends_at)}`
+        : "первый месяц бесплатно";
     case "grace":
       return p.days_left < 0
-        ? `просрочка ${Math.abs(p.days_left)} дн. — точка ещё работает`
-        : `продлите оплату (${p.days_left} дн.)`;
+        ? `оплата просрочена на ${Math.abs(p.days_left)} дн. — точка ещё работает`
+        : `оплатите в течение ${p.days_left} дн.`;
     default:
       return "не оплачена — гости точку не видят";
   }
@@ -830,104 +852,18 @@ function billingLabel(p: BillingPoint): string {
 
 function billingTone(p: BillingPoint): string {
   if (p.status === "active") return "badge badge--approved";
-  if (p.status === "trial") return "badge";
+  if (p.status === "trial" || p.status === "free") return "badge";
   if (p.status === "grace") return "badge badge--pending";
   return "badge badge--rejected";
 }
 
-// BillingPanel — деньги в кабинете владельца: код платежа, кнопка пробного
-// месяца, «Я оплатил» и история. Оплата на сайте не проводится: владелец
-// переводит вручную, а подтверждает платёж суперадмин.
-function BillingPanel({ onChanged }: { onChanged: (msg: string) => void }) {
-  const [data, setData] = useState<BillingOverview | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-
-  async function load() {
-    const t = loadTokens();
-    if (!t) return;
-    try {
-      const overview = await api<BillingOverview>("/admin/billing", { token: t.access });
-      setData(overview);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "не удалось загрузить биллинг");
-    }
-  }
-
-  useEffect(() => {
-    void load();
-  }, []);
-
-  async function startTrial(point: BillingPoint) {
-    if (!window.confirm(
-      `Запустить пробный месяц по точке «${point.title}»? ` +
-      "Он даётся один раз на точку: после окончания — 1 500 ₽/мес.",
-    )) {
-      return;
-    }
-    setBusy(point.id);
-    setError(null);
-    try {
-      await api(`/admin/points/${point.id}/trial`, { method: "POST", token: loadTokens()?.access });
-      await load();
-      onChanged(`Пробный месяц по точке «${point.title}» запущен.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "не удалось запустить пробный период");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function claimPayment(point: BillingPoint) {
-    const month = new Date().toISOString().slice(0, 7);
-    const raw = window.prompt(
-      `Переведите ${minorToRub(point.amount_minor)} ₽ и укажите комментарий к переводу. ` +
-      "Заявка не активирует точку: платёж подтвердит админ.",
-      `${point.payment_code} ${month}`,
-    );
-    if (raw === null) return;
-    setBusy(point.id);
-    setError(null);
-    try {
-      await api(`/admin/points/${point.id}/claim-payment`, {
-        method: "POST",
-        body: { comment: raw },
-        token: loadTokens()?.access,
-      });
-      await load();
-      onChanged("Заявка отправлена — точка включится после подтверждения платежа.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "не удалось отправить заявку");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function copyCode(code: string) {
-    try {
-      await navigator.clipboard.writeText(code);
-      onChanged(`Код ${code} скопирован.`);
-    } catch {
-      window.prompt("Скопируйте код платежа:", code);
-    }
-  }
-
-  if (!data) {
-    return (
-      <section className="owner__block">
-        <h3>Оплата</h3>
-        <p className="owner__hint">{error ?? "Загружаем…"}</p>
-      </section>
-    );
-  }
-
+// BillingDetails — общие реквизиты и правила, одни на все точки.
+function BillingDetails({ data }: { data: BillingOverview }) {
   return (
-    <section className="owner__block">
-      <h3>Оплата</h3>
-      <p className="owner__hint owner__hint--tight">
+    <>
+      <p className="owner__hint">
         {minorToRub(data.price_minor)} ₽/мес за точку. Оплата вручную: переведите
-        на карту и укажите код точки в комментарии. Чек — через «Мой налог».
+        на карту и укажите код точки в комментарии. Чек придёт через «Мой налог».
       </p>
       {data.card ? (
         <p className="owner__hint">
@@ -941,82 +877,289 @@ function BillingPanel({ onChanged }: { onChanged: (msg: string) => void }) {
           <a href={`mailto:${data.contact}`}>{data.contact}</a>, пришлём счёт.
         </p>
       )}
+    </>
+  );
+}
+
+// BillingCode — код точки, который владелец пишет в комментарии к переводу.
+function BillingCode({ code, onCopied }: { code: string; onCopied: (msg: string) => void }) {
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(code);
+      onCopied(`Код ${code} скопирован.`);
+    } catch {
+      window.prompt("Скопируйте код платежа:", code);
+    }
+  }
+  return (
+    <div className="billing__code">
+      <span className="billing__code-value">{code}</span>
+      <button type="button" className="button button--ghost" onClick={() => void copy()}>
+        Копировать код
+      </button>
+    </div>
+  );
+}
+
+// BillingHistory — платежи: период, сумма и статус без внутренних заметок.
+// Причину показываем только у отклонённых, чек — у подтверждённых.
+function BillingHistory({
+  payments,
+  showPoint,
+}: {
+  payments: BillingPayment[];
+  showPoint?: boolean;
+}) {
+  if (payments.length === 0) {
+    return <p className="owner__hint">Платежей пока нет.</p>;
+  }
+  return (
+    <div className="billing__history">
+      {payments.map((pm) => (
+        <div className="billing__pay" key={pm.id}>
+          <div className="billing__pay-main">
+            <strong>{fmtPeriod(pm.period_start, pm.period_end)}</strong>
+            {showPoint ? <span className="billing__pay-sub"> · {pm.point_title}</span> : null}
+          </div>
+          <div className="billing__pay-side">
+            <span>{minorToRub(pm.amount_minor)} ₽</span>
+            <span className={PAYMENT_TONE[pm.status]}>{PAYMENT_LABEL[pm.status]}</span>
+          </div>
+          {pm.status === "rejected" && pm.review_note ? (
+            <p className="owner__hint owner__hint--tight">Причина: {pm.review_note}</p>
+          ) : null}
+          {pm.status === "confirmed" && pm.receipt_no ? (
+            <p className="owner__hint owner__hint--tight">Чек: {pm.receipt_no}</p>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// OwnerBilling — отдельная страница оплаты. У точки в кабинете одна кнопка,
+// которая ведёт сюда: здесь реквизиты, код и ровно одно действие по точке.
+function OwnerBilling() {
+  const [state, setState] = useState<"loading" | "login" | "ready">("loading");
+  const [data, setData] = useState<BillingOverview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const pointID = new URLSearchParams(window.location.search).get("point");
+
+  async function load() {
+    try {
+      const t = loadTokens();
+      const overview = await api<BillingOverview>("/admin/billing", { token: t?.access });
+      setData(overview);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "не удалось загрузить оплату");
+    }
+  }
+
+  useEffect(() => {
+    const onExpired = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail;
+      setAuthNotice(detail?.message ?? "Сессия истекла — войдите снова.");
+      setState("login");
+    };
+    window.addEventListener("coffeely:session-expired", onExpired);
+    return () => window.removeEventListener("coffeely:session-expired", onExpired);
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      const t = loadTokens();
+      if (!t) {
+        setState("login");
+        return;
+      }
+      try {
+        const me = await api<User>("/auth/me", { token: t.access });
+        if (me.role !== "owner") throw new Error("не владелец");
+        await load();
+        setState("ready");
+      } catch {
+        clearTokens();
+        setState("login");
+      }
+    })();
+  }, []);
+
+  async function startTrial(point: BillingPoint) {
+    if (!window.confirm(
+      `Включить первый месяц бесплатно для точки «${point.title}»? Он даётся один раз на точку.`,
+    )) {
+      return;
+    }
+    setBusy(point.id);
+    setError(null);
+    try {
+      await api(`/admin/points/${point.id}/trial`, { method: "POST", token: loadTokens()?.access });
+      await load();
+      setNotice(`Первый месяц по точке «${point.title}» включён.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "не удалось включить пробный месяц");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function claimPayment(point: BillingPoint) {
+    if (!window.confirm(
+      `Переведите ${minorToRub(point.amount_minor)} ₽ на карту и укажите в комментарии код ${point.payment_code}. ` +
+      "Затем нажмите «ОК»: платёж подтвердят вручную, точка включится после этого.",
+    )) {
+      return;
+    }
+    setBusy(point.id);
+    setError(null);
+    try {
+      await api(`/admin/points/${point.id}/claim-payment`, {
+        method: "POST",
+        body: { comment: point.payment_code },
+        token: loadTokens()?.access,
+      });
+      await load();
+      setNotice("Заявка отправлена — точка включится после подтверждения платежа.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "не удалось отправить заявку");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (state === "loading") {
+    return (
+      <OwnerShell title="Оплата" subtitle="Загружаем…">
+        <p className="owner__hint">…</p>
+      </OwnerShell>
+    );
+  }
+  if (state === "login") {
+    return (
+      <OwnerLogin
+        notice={authNotice}
+        onDone={async () => {
+          await load();
+          setState("ready");
+        }}
+      />
+    );
+  }
+
+  const point = data?.points.find((p) => p.id === pointID) ?? null;
+  const payments = data
+    ? point
+      ? data.payments.filter((pm) => pm.point_id === point.id)
+      : data.payments
+    : [];
+
+  return (
+    <OwnerShell
+      title="Оплата"
+      subtitle={point ? point.title : "Код точки, сумма и история платежей"}
+      onLogout={() => {
+        const t = loadTokens();
+        if (t) void api("/auth/logout", { body: { refresh_token: t.refresh } });
+        clearTokens();
+        window.location.href = "/";
+      }}
+    >
+      <section className="owner__block">
+        <a className="button button--ghost" href="/owner">
+          ← В кабинет
+        </a>
+      </section>
+
       {error && <p className="owner__error">{error}</p>}
-      <div className="list">
-        {data.points.length === 0 && <p className="owner__hint">Точек пока нет.</p>}
-        {data.points.map((p) => (
-          <div className="list__row list__row--stack" key={p.id}>
-            <div className="owner__point-head">
-              <div className="owner__point-main">
-                <strong>{p.title}</strong>
-                <span className={billingTone(p)}> · {billingLabel(p)}</span>
-              </div>
-              <div className="owner__point-actions">
-                <button
-                  type="button"
-                  className="button button--ghost"
-                  onClick={() => void copyCode(p.payment_code)}
-                  title="Код для комментария к переводу"
-                >
-                  {p.payment_code} · копировать
-                </button>
-                {p.trial_used ? (
-                  <span className="badge">пробный период использован</span>
-                ) : p.verification_status !== "approved" ? (
-                  <span className="badge">после проверки адреса</span>
+      {notice && <p className="owner__hint">{notice}</p>}
+
+      {!data ? (
+        <p className="owner__hint">Загружаем…</p>
+      ) : (
+        <>
+          <section className="owner__block">
+            <BillingDetails data={data} />
+          </section>
+
+          {point ? (
+            <section className="owner__block">
+              <h3>{point.title}</h3>
+              <p className="owner__hint owner__hint--tight">
+                <span className={billingTone(point)}>{billingLabel(point)}</span>
+              </p>
+              <BillingCode code={point.payment_code} onCopied={setNotice} />
+              <p className="owner__hint">
+                Сумма: {minorToRub(point.amount_minor)} ₽/мес. В комментарии к переводу
+                укажите код точки — этого достаточно, чтобы найти платёж.
+              </p>
+              <div className="owner__row">
+                {point.verification_status !== "approved" ? (
+                  <span className="badge badge--pending">Оплата откроется после проверки адреса</span>
+                ) : point.status === "active" ? (
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={busy === point.id}
+                    onClick={() => void claimPayment(point)}
+                  >
+                    {busy === point.id ? "Отправляем…" : "Продлить на месяц"}
+                  </button>
+                ) : !point.trial_used ? (
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={busy === point.id}
+                    onClick={() => void startTrial(point)}
+                  >
+                    {busy === point.id ? "Включаем…" : "Взять первый месяц бесплатно"}
+                  </button>
                 ) : (
                   <button
                     type="button"
-                    className="button button--ghost"
-                    disabled={busy === p.id}
-                    onClick={() => void startTrial(p)}
+                    className="button"
+                    disabled={busy === point.id}
+                    onClick={() => void claimPayment(point)}
                   >
-                    {busy === p.id ? "Запускаем…" : "Первый месяц бесплатно"}
-                  </button>
-                )}
-                {p.verification_status === "approved" && (
-                  <button
-                    type="button"
-                    className="button button--accent"
-                    disabled={busy === p.id}
-                    onClick={() => void claimPayment(p)}
-                  >
-                    Я оплатил
+                    {busy === point.id ? "Отправляем…" : "Я оплатил"}
                   </button>
                 )}
               </div>
-            </div>
-            <p className="owner__hint owner__hint--tight">
-              Сумма: {minorToRub(p.amount_minor)} ₽/мес. В комментарии к переводу
-              укажите <strong>{p.payment_code} {new Date().toISOString().slice(0, 7)}</strong>.
-            </p>
-          </div>
-        ))}
-      </div>
+            </section>
+          ) : (
+            <section className="owner__block">
+              <h3>Точки</h3>
+              {data.points.length === 0 ? (
+                <p className="owner__hint">Точек пока нет.</p>
+              ) : (
+                <div className="list">
+                  {data.points.map((p) => (
+                    <div className="list__row" key={p.id}>
+                      <div className="billing__pay-main">
+                        <strong>{p.title}</strong>{" "}
+                        <span className={billingTone(p)}>{billingLabel(p)}</span>
+                        <div className="billing__pay-sub">код {p.payment_code}</div>
+                      </div>
+                      <a className="button button--ghost" href={`/owner/billing?point=${p.id}`}>
+                        {p.status === "active" ? "Продлить" : "Оплата"}
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
-      <h4 className="owner__menu-editor-title">История платежей</h4>
-      {data.payments.length === 0 ? (
-        <p className="owner__hint">Платежей пока нет.</p>
-      ) : (
-        <div className="owner__menu-editor">
-          {data.payments.map((pm) => (
-            <div className="owner__break-row" key={pm.id}>
-              <span>
-                <strong>{pm.point_title}</strong> · {minorToRub(pm.amount_minor)} ₽ ·{" "}
-                {pm.period_start} — {pm.period_end}
-              </span>
-              <span className="badge">
-                {PAYMENT_STATUS[pm.status]}
-                {pm.receipt_no ? ` · чек ${pm.receipt_no}` : ""}
-              </span>
-              {pm.review_note ? (
-                <span className="owner__hint owner__hint--tight">{pm.review_note}</span>
-              ) : null}
-            </div>
-          ))}
-        </div>
+          <section className="owner__block">
+            <h3>История платежей</h3>
+            <BillingHistory payments={payments} showPoint={!point} />
+          </section>
+        </>
       )}
-    </section>
+    </OwnerShell>
   );
 }
 
@@ -1232,14 +1375,6 @@ function OwnerCabinet() {
           Вопросы — <a href={`mailto:${CONTACT}`}>{CONTACT}</a>.
         </p>
       </section>
-
-      <BillingPanel
-        onChanged={(msg) => {
-          setNotice(msg);
-          const t = loadTokens();
-          if (t) void refreshData(t.access);
-        }}
-      />
 
       <section className="owner__block">
         <h3>Точки</h3>
@@ -1895,6 +2030,7 @@ function PointRow({
   const [menuOpen, setMenuOpen] = useState(false);
   const [resubmitBusy, setResubmitBusy] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [trialBusy, setTrialBusy] = useState(false);
   const cap = point.capacity_config ?? {
     work_start: "08:00",
     work_end: "20:00",
@@ -1902,6 +2038,26 @@ function PointRow({
     accept_eta_minutes: 5,
   };
   const status = point.verification_status ?? "approved";
+
+  async function startTrial() {
+    if (!window.confirm(
+      `Включить первый месяц бесплатно для точки «${point.title}»? Он даётся один раз на точку.`,
+    )) {
+      return;
+    }
+    setTrialBusy(true);
+    try {
+      await api(`/admin/points/${point.id}/trial`, {
+        method: "POST",
+        token: loadTokens()?.access,
+      });
+      await onChanged("Первый месяц бесплатно включён — точка работает для гостей.");
+    } catch (err) {
+      await onChanged(err instanceof Error ? err.message : "не удалось включить пробный месяц");
+    } finally {
+      setTrialBusy(false);
+    }
+  }
 
   async function resubmit() {
     setResubmitBusy(true);
@@ -1953,19 +2109,39 @@ function PointRow({
           {status === "rejected" ? <span className="badge badge--rejected"> · отклонена</span> : null}
           {status === "approved" ? <span className="badge badge--approved"> · подтверждена</span> : null}
           {point.billing_status === "active" ? (
-            <span className="badge badge--approved"> · оплачена{point.paid_until ? ` до ${point.paid_until}` : ""}</span>
+            <span className="badge badge--approved"> · оплачено до {fmtDate(point.paid_until)}</span>
           ) : null}
           {point.billing_status === "trial" ? (
-            <span className="badge"> · триал{point.trial_ends_at ? ` до ${point.trial_ends_at}` : ""}</span>
+            <span className="badge"> · первый месяц до {fmtDate(point.trial_ends_at)}</span>
           ) : null}
           {point.billing_status === "grace" ? (
-            <span className="badge badge--pending"> · продлите оплату</span>
+            <span className="badge badge--pending"> · оплата просрочена</span>
           ) : null}
           {point.billing_status === "suspended" && status === "approved" ? (
             <span className="badge badge--rejected"> · не оплачена</span>
           ) : null}
         </div>
         <div className="owner__point-actions">
+          {status === "approved" ? (
+            point.billing_status === "active" ? (
+              <a className="button button--ghost" href={`/owner/billing?point=${point.id}`}>
+                Оплата
+              </a>
+            ) : point.trial_used ? (
+              <a className="button button--accent" href={`/owner/billing?point=${point.id}`}>
+                Оплатить
+              </a>
+            ) : (
+              <button
+                type="button"
+                className="button"
+                disabled={trialBusy}
+                onClick={() => void startTrial()}
+              >
+                {trialBusy ? "Включаем…" : "Первый месяц бесплатно"}
+              </button>
+            )
+          ) : null}
           <button
             type="button"
             className="button button--ghost"
@@ -2941,8 +3117,10 @@ function cleanBreaks(breaks: Break[]): Break[] {
   return breaks.filter((b) => b.start.trim() && b.end.trim());
 }
 
+const rubFmt = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+
 function minorToRub(minor: number): string {
-  return (minor / 100).toFixed(2).replace(/\.00$/, "");
+  return rubFmt.format(minor / 100);
 }
 
 // Часы работы в минутах от полуночи: «8:00» и «08:00» считаются одинаково.

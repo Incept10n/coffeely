@@ -173,11 +173,10 @@ func (n *Notifier) emailHTML(p reminderPoint, end time.Time) string {
     <p style="margin:0 0 12px;font-size:16px">Точка «%s» не оплачена.</p>
     <p style="margin:0 0 12px;font-size:15px">Код платежа: <strong>%s</strong>.<br>
        Оплатите <strong>1 500 ₽</strong> до %s, иначе точка перестанет отображаться в приложении как действующая.</p>
-    <p style="margin:0;font-size:13px;color:#6b5a4c">В комментарии к переводу укажите код точки и месяц, например: %s %s.</p>
+    <p style="margin:0;font-size:13px;color:#6b5a4c">В комментарии к переводу укажите код точки — этого достаточно, чтобы найти платёж.</p>
     %s
   </div>
-</body></html>`, html.EscapeString(p.title), html.EscapeString(p.code), date,
-		html.EscapeString(p.code), end.Format("2006-01"), link)
+</body></html>`, html.EscapeString(p.title), html.EscapeString(p.code), date, link)
 }
 
 func parseDate(s string) (time.Time, error) {
