@@ -126,11 +126,16 @@ func TestPointCoordsE2E(t *testing.T) {
 		t.Fatalf("адрес в заявке: %v", addr)
 	}
 
-	// Подтверждаем — точка появляется у гостя с координатами.
+	// Подтверждаем — точка появляется у гостя с координатами. Второй гейт:
+	// без оплаты или триала точка всё равно скрыта, поэтому запускаем триал.
 	status, resp = doAdminRequest(t, e, "POST", "/internal/admin/points/"+pointID+"/verify",
 		map[string]any{"decision": "approve"})
 	if status != http.StatusOK {
 		t.Fatalf("approve: %d: %v", status, resp)
+	}
+	status, resp = e.doJSON(t, "POST", "/admin/points/"+pointID+"/trial", ownerAccess, nil)
+	if status != http.StatusOK {
+		t.Fatalf("trial: %d: %v", status, resp)
 	}
 	status, resp = e.doJSON(t, "GET", "/points", client, nil)
 	if status != http.StatusOK {

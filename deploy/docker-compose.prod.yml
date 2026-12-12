@@ -47,6 +47,12 @@ services:
       YANDEX_CLIENT_SECRET: ${YANDEX_CLIENT_SECRET:-}
       YANDEX_REDIRECT_URL: ${YANDEX_REDIRECT_URL:-https://${DOMAIN}/auth/yandex/callback}
       ADMIN_CRM_SECRET: ${ADMIN_CRM_SECRET:-}
+      # Биллинг: реквизиты ручного перевода и письма-напоминания.
+      BILLING_CARD: ${BILLING_CARD:-}
+      BILLING_CARD_HOLDER: ${BILLING_CARD_HOLDER:-}
+      BILLING_CONTACT: ${BILLING_CONTACT:-coffeely@inceptech.ru}
+      BILLING_CABINET_URL: ${BILLING_CABINET_URL:-https://${DOMAIN}/owner}
+      BILLING_NOTIFY: ${BILLING_NOTIFY:-true}
       # Push (FCM). Запасной путь: прод в Kubernetes, а здесь по умолчанию
       # выключено. Чтобы включить, положить JSON сервисного аккаунта в
       # deploy/fcm/service-account.json и раскомментировать volume ниже.

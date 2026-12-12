@@ -13,18 +13,21 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Incept10n/coffeely/backend/internal/billing"
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
 	"github.com/Incept10n/coffeely/backend/internal/points"
 )
 
 var (
-	ErrOrderNotFound    = httpx.NewError(404, "order_not_found", "заказ не найден")
-	ErrPointNotFound    = httpx.NewError(404, "point_not_found", "точка не найдена")
-	ErrForbiddenOrder   = httpx.NewError(403, "forbidden_order", "нет доступа к этому заказу")
-	ErrBadTransition    = httpx.NewError(409, "bad_transition", "недопустимый переход статуса")
-	ErrEmptyOrder       = httpx.NewError(400, "empty_order", "заказ без позиций")
-	ErrPointInactive    = httpx.NewError(409, "point_inactive", "точка неактивна")
-	ErrPointUnverified  = httpx.NewError(409, "point_unverified", "точка ещё проходит проверку")
+	ErrOrderNotFound   = httpx.NewError(404, "order_not_found", "заказ не найден")
+	ErrPointNotFound   = httpx.NewError(404, "point_not_found", "точка не найдена")
+	ErrForbiddenOrder  = httpx.NewError(403, "forbidden_order", "нет доступа к этому заказу")
+	ErrBadTransition   = httpx.NewError(409, "bad_transition", "недопустимый переход статуса")
+	ErrEmptyOrder      = httpx.NewError(400, "empty_order", "заказ без позиций")
+	ErrPointInactive   = httpx.NewError(409, "point_inactive", "точка неактивна")
+	ErrPointUnverified = httpx.NewError(409, "point_unverified", "точка ещё проходит проверку")
+	// Второй гейт: адрес проверен, но за период не заплачено и триал не идёт.
+	ErrPointUnpaid      = httpx.NewError(409, "point_unpaid", "точка не оплачена — оплатите или запустите пробный период")
 	ErrMenuItemNotFound = httpx.NewError(400, "menu_item_not_found", "позиция меню недоступна в этой точке")
 	// Отмена — не «кнопка на всякий случай»: владелец включает её в настройках
 	// кофейни, а бариста обязан объяснить причину.
@@ -164,9 +167,11 @@ func (s *Store) Create(ctx context.Context, pointID, clientID string, items []Cr
 	var pointActive bool
 	var pointStatus string
 	var capacityRaw []byte
+	var serving bool
 	if err := tx.QueryRow(ctx,
-		`SELECT is_active, verification_status, capacity_config FROM points WHERE id = $1 FOR UPDATE`, pointID,
-	).Scan(&pointActive, &pointStatus, &capacityRaw); err != nil {
+		`SELECT is_active, verification_status, capacity_config, `+billing.ServeCond("points")+`
+		 FROM points WHERE id = $1 FOR UPDATE`, pointID,
+	).Scan(&pointActive, &pointStatus, &capacityRaw, &serving); err != nil {
 		if err == pgx.ErrNoRows {
 			return Order{}, ErrPointNotFound
 		}
@@ -177,6 +182,9 @@ func (s *Store) Create(ctx context.Context, pointID, clientID string, items []Cr
 	}
 	if pointStatus != "approved" {
 		return Order{}, ErrPointUnverified
+	}
+	if !serving {
+		return Order{}, ErrPointUnpaid
 	}
 
 	var ownPrep time.Duration

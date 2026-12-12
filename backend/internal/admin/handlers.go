@@ -16,13 +16,14 @@ import (
 
 // Handlers — эндпоинты кабинета владельца.
 type Handlers struct {
-	store  *Store
-	box    *securebox.Box
-	shifts *shifts.Store
+	store   *Store
+	box     *securebox.Box
+	shifts  *shifts.Store
+	details BillingDetails
 }
 
-func NewHandlers(store *Store, box *securebox.Box, shiftStore *shifts.Store) *Handlers {
-	return &Handlers{store: store, box: box, shifts: shiftStore}
+func NewHandlers(store *Store, box *securebox.Box, shiftStore *shifts.Store, details BillingDetails) *Handlers {
+	return &Handlers{store: store, box: box, shifts: shiftStore, details: details}
 }
 
 // RequireOwner — authenticate + роль owner. Админка существует только на сайте:

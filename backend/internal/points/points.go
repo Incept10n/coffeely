@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Incept10n/coffeely/backend/internal/billing"
 	breakpkg "github.com/Incept10n/coffeely/backend/internal/breaks"
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
 )
@@ -311,6 +312,7 @@ func (s *Store) List(ctx context.Context, now time.Time) ([]Point, error) {
 			WHERE o.point_id = p.id AND o.status IN ('paid', 'in_production')
 		) q ON true
 		WHERE p.is_active AND p.verification_status = 'approved' AND p.deleted_at IS NULL
+		  AND `+billing.ServeCond("p")+`
 		ORDER BY p.title`, now)
 	if err != nil {
 		return nil, fmt.Errorf("points: list: %w", err)

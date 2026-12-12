@@ -122,6 +122,10 @@ func TestAddonsAndAcceptEtaE2E(t *testing.T) {
 		map[string]any{"decision": "approve"}); status != http.StatusOK {
 		t.Fatalf("approve точки: %d: %v", status, resp)
 	}
+	// Второй гейт: без оплаты заказы не принимаются. Запускаем пробный месяц.
+	if status, resp = e.doJSON(t, "POST", "/admin/points/"+pointID+"/trial", ownerAccess, nil); status != http.StatusOK {
+		t.Fatalf("trial точки: %d: %v", status, resp)
+	}
 
 	// Меню и добавка.
 	status, resp = e.doJSON(t, "GET", "/admin/points/"+pointID+"/menu", ownerAccess, nil)

@@ -35,8 +35,8 @@ func seedKDS(t *testing.T, e *testEnv) (pointID, menuA, menuB, baristaAccess, cl
 	// Круглосуточная точка: иначе тесты зависят от времени прогона
 	// (вне рабочих часов движок ёмкости переносит окно на следующее открытие).
 	if err := e.pool.QueryRow(ctx,
-		`INSERT INTO points (title, address, capacity_config, verification_status, owner_id)
-		 VALUES ('Точка KDS', 'ул. КДС 1', '{"work_start":"00:00","work_end":"24:00"}', 'approved', $1)
+		`INSERT INTO points (title, address, capacity_config, verification_status, owner_id, paid_until)
+		 VALUES ('Точка KDS', 'ул. КДС 1', '{"work_start":"00:00","work_end":"24:00"}', 'approved', $1, current_date + 30)
 		 RETURNING id`,
 		ownerID,
 	).Scan(&pointID); err != nil {

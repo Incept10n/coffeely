@@ -12,6 +12,7 @@ import (
 	"github.com/Incept10n/coffeely/backend/internal/admin"
 	"github.com/Incept10n/coffeely/backend/internal/appversion"
 	"github.com/Incept10n/coffeely/backend/internal/auth"
+	"github.com/Incept10n/coffeely/backend/internal/billing"
 	"github.com/Incept10n/coffeely/backend/internal/breaks"
 	"github.com/Incept10n/coffeely/backend/internal/config"
 	"github.com/Incept10n/coffeely/backend/internal/email"
@@ -36,6 +37,8 @@ type App struct {
 	Handler http.Handler
 	Push    *push.Service
 	Bus     *orders.Bus
+	// Notify — письма-напоминания об оплате. nil, если почта не настроена.
+	Notify *billing.Notifier
 }
 
 // NewApp собирает приложение; почтовый отправитель выбирается по конфигу.
@@ -112,7 +115,12 @@ func newApp(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, sende
 	// Админка владельца: свои точки, меню и рабочие аккаунты бариста.
 	// Обратимые копии паролей бариста шифруются ключом из JWT_SECRET.
 	shiftsStore := shifts.NewStore(pool)
-	adminHandlers := admin.NewHandlers(admin.NewStore(pool), securebox.New(cfg.JWTSecret), shiftsStore)
+	adminHandlers := admin.NewHandlers(admin.NewStore(pool), securebox.New(cfg.JWTSecret), shiftsStore, admin.BillingDetails{
+		Card:       cfg.BillingCard,
+		CardHolder: cfg.BillingCardHolder,
+		Contact:    cfg.BillingContact,
+		PriceMinor: billing.PriceMinor,
+	})
 	ownerOnly := adminHandlers.RequireOwner(authenticate)
 	mux.Handle("GET /admin/analytics", ownerOnly(http.HandlerFunc(adminHandlers.Analytics)))
 	mux.Handle("POST /admin/points", ownerOnly(http.HandlerFunc(adminHandlers.CreatePoint)))
@@ -120,6 +128,9 @@ func newApp(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, sende
 	mux.Handle("PATCH /admin/points/{id}", ownerOnly(http.HandlerFunc(adminHandlers.UpdatePoint)))
 	mux.Handle("DELETE /admin/points/{id}", ownerOnly(http.HandlerFunc(adminHandlers.DeletePoint)))
 	mux.Handle("POST /admin/points/{id}/resubmit", ownerOnly(http.HandlerFunc(adminHandlers.ResubmitPoint)))
+	mux.Handle("GET /admin/billing", ownerOnly(http.HandlerFunc(adminHandlers.Billing)))
+	mux.Handle("POST /admin/points/{id}/trial", ownerOnly(http.HandlerFunc(adminHandlers.StartTrial)))
+	mux.Handle("POST /admin/points/{id}/claim-payment", ownerOnly(http.HandlerFunc(adminHandlers.ClaimPayment)))
 	mux.Handle("GET /admin/points/{id}/menu", ownerOnly(http.HandlerFunc(adminHandlers.ListMenu)))
 	mux.Handle("POST /admin/points/{id}/menu", ownerOnly(http.HandlerFunc(adminHandlers.CreateMenuItem)))
 	mux.Handle("PATCH /admin/menu/{id}", ownerOnly(http.HandlerFunc(adminHandlers.UpdateMenuItem)))
@@ -149,6 +160,15 @@ func newApp(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, sende
 		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.PendingPoints)))
 	mux.Handle("POST /internal/admin/points/{id}/verify",
 		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.ReviewPoint)))
+	// Биллинг: заявки «я оплатил», подтверждение, отклонение и ручная отметка.
+	mux.Handle("GET /internal/admin/billing",
+		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.Billing)))
+	mux.Handle("POST /internal/admin/payments/{id}/confirm",
+		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.ConfirmPayment)))
+	mux.Handle("POST /internal/admin/payments/{id}/reject",
+		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.RejectPayment)))
+	mux.Handle("POST /internal/admin/points/{id}/grant",
+		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.GrantPayment)))
 
 	// Реестр сборок приложения: публичная проверка обновлений + регистрация
 	// новых APK из CI и аварийная блокировка версии (X-Admin-Secret).
@@ -202,13 +222,24 @@ func newApp(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, sende
 	mux.Handle("POST /devices", authenticate(http.HandlerFunc(pushHandlers.Register)))
 	mux.Handle("DELETE /devices/{token}", authenticate(http.HandlerFunc(pushHandlers.Unregister)))
 
-	return &App{Handler: httpx.LogRequests(mux), Push: pushService, Bus: ordersHub}
+	var notify *billing.Notifier
+	if cfg.BillingNotify {
+		// В dev почта выключена (mailer == nil) — напоминания не поднимаем.
+		if mail, ok := mailer.(billing.Mailer); ok {
+			notify = billing.NewNotifier(pool, mail, cfg.BillingCabinetURL)
+		}
+	}
+
+	return &App{Handler: httpx.LogRequests(mux), Push: pushService, Bus: ordersHub, Notify: notify}
 }
 
 // Run поднимает фоновые петли до отмены контекста: воркер push-очереди,
 // сканер дедлайнов и LISTEN для realtime между репликами.
 func (a *App) Run(ctx context.Context) {
 	go a.Bus.Run(ctx)
+	if a.Notify != nil {
+		go a.Notify.Run(ctx)
+	}
 	a.Push.Run(ctx)
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Incept10n/coffeely/backend/internal/billing"
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
 )
 
@@ -48,6 +49,15 @@ type Point struct {
 	VerificationStatus      string          `json:"verification_status"`
 	VerificationNote        string          `json:"verification_note"`
 	VerificationRequestedAt string          `json:"verification_requested_at"`
+
+	// Биллинг: код платежа, статус доступа и даты периода. Точка работает,
+	// только когда она verified и paid (или идёт триал).
+	PaymentCode   string `json:"payment_code"`
+	BillingStatus string `json:"billing_status"`
+	PaidUntil     string `json:"paid_until,omitempty"`
+	TrialEndsAt   string `json:"trial_ends_at,omitempty"`
+	TrialUsed     bool   `json:"trial_used"`
+	DaysLeft      int    `json:"days_left"`
 }
 
 // Barista — рабочий аккаунт, созданный владельцем в кабинете.
@@ -125,13 +135,18 @@ func (s *Store) CreatePoint(ctx context.Context, ownerID, title, address string,
 		INSERT INTO points (title, address, lat, lng, capacity_config, owner_id)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, title, COALESCE(address, ''), lat, lng, capacity_config, is_active,
-		          verification_status, verification_note, verification_requested_at::text`,
+		          verification_status, verification_note, verification_requested_at::text,
+		          payment_code, '', '', '', false`,
 		title, address, lat, lng, capacity, ownerID,
 	).Scan(&p.ID, &p.Title, &p.Address, &p.Lat, &p.Lng, &p.Capacity, &p.IsActive,
-		&p.VerificationStatus, &p.VerificationNote, &p.VerificationRequestedAt)
+		&p.VerificationStatus, &p.VerificationNote, &p.VerificationRequestedAt,
+		&p.PaymentCode, &p.BillingStatus, &p.PaidUntil, &p.TrialEndsAt, &p.TrialUsed)
 	if err != nil {
 		return p, fmt.Errorf("admin: point insert: %w", err)
 	}
+	// Новая точка ещё не оплачена и триал не запущен.
+	p.BillingStatus = billing.StatusSuspended
+	p.DaysLeft = 0
 	for _, mi := range menu {
 		var menuItemID string
 		if err := tx.QueryRow(ctx, `
@@ -162,7 +177,12 @@ func (s *Store) CreatePoint(ctx context.Context, ownerID, title, address string,
 func (s *Store) ListPoints(ctx context.Context, ownerID string) ([]Point, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, title, COALESCE(address, ''), lat, lng, capacity_config, is_active,
-		       verification_status, verification_note, verification_requested_at::text
+		       verification_status, verification_note, verification_requested_at::text,
+		       payment_code, `+billing.StatusExpr("points")+`,
+		       COALESCE(paid_until::text, ''),
+		       COALESCE(to_char(trial_ends_at, 'YYYY-MM-DD'), ''),
+		       EXISTS (SELECT 1 FROM billing_trials bt WHERE bt.point_id = points.id),
+		       `+billing.DaysLeftExpr("points")+`
 		FROM points WHERE owner_id = $1 AND deleted_at IS NULL
 		ORDER BY created_at`, ownerID)
 	if err != nil {
@@ -173,7 +193,8 @@ func (s *Store) ListPoints(ctx context.Context, ownerID string) ([]Point, error)
 	for rows.Next() {
 		var p Point
 		if err := rows.Scan(&p.ID, &p.Title, &p.Address, &p.Lat, &p.Lng, &p.Capacity, &p.IsActive,
-			&p.VerificationStatus, &p.VerificationNote, &p.VerificationRequestedAt); err != nil {
+			&p.VerificationStatus, &p.VerificationNote, &p.VerificationRequestedAt,
+			&p.PaymentCode, &p.BillingStatus, &p.PaidUntil, &p.TrialEndsAt, &p.TrialUsed, &p.DaysLeft); err != nil {
 			return nil, fmt.Errorf("admin: points scan: %w", err)
 		}
 		points = append(points, p)
