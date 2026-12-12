@@ -846,7 +846,8 @@ function billingLabel(p: BillingPoint): string {
         ? `оплата просрочена на ${Math.abs(p.days_left)} дн. — точка ещё работает`
         : `оплатите в течение ${p.days_left} дн.`;
     default:
-      return "не оплачена — гости точку не видят";
+      if (p.verification_status !== "approved") return "ожидает проверки адреса";
+      return p.trial_used ? "не оплачена — гости точку не видят" : "первый месяц бесплатно";
   }
 }
 
@@ -854,6 +855,8 @@ function billingTone(p: BillingPoint): string {
   if (p.status === "active") return "badge badge--approved";
   if (p.status === "trial" || p.status === "free") return "badge";
   if (p.status === "grace") return "badge badge--pending";
+  if (p.verification_status !== "approved") return "badge badge--pending";
+  if (!p.trial_used) return "badge";
   return "badge badge--rejected";
 }
 
@@ -862,8 +865,9 @@ function BillingDetails({ data }: { data: BillingOverview }) {
   return (
     <>
       <p className="owner__hint">
-        {minorToRub(data.price_minor)} ₽/мес за точку. Оплата вручную: переведите
-        на карту и укажите код точки в комментарии. Чек придёт через «Мой налог».
+        Первый месяц по каждой точке — бесплатно, дальше —{" "}
+        {minorToRub(data.price_minor)} ₽/мес. Оплата вручную: переведите на карту
+        и укажите код точки в комментарии. Чек придёт через «Мой налог».
       </p>
       {data.card ? (
         <p className="owner__hint">
@@ -1144,7 +1148,13 @@ function OwnerBilling() {
                         <div className="billing__pay-sub">код {p.payment_code}</div>
                       </div>
                       <a className="button button--ghost" href={`/owner/billing?point=${p.id}`}>
-                        {p.status === "active" ? "Продлить" : "Оплата"}
+                        {p.status === "active"
+                          ? "Продлить"
+                          : p.verification_status !== "approved"
+                            ? "Подробнее"
+                            : p.trial_used
+                              ? "Оплатить"
+                              : "Активировать"}
                       </a>
                     </div>
                   ))}
