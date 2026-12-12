@@ -13,9 +13,13 @@ import (
 // Тест шины между репликами: событие, опубликованное одним подом, должно
 // дойти до WebSocket-подписчика другого пода. Без БД тест пропускается.
 func TestBusAcrossPods(t *testing.T) {
+	// Шине нужны только LISTEN/NOTIFY, схема не нужна. Поэтому по умолчанию
+	// смотрим в базу postgres, а не coffeely_test: e2e-тесты пакета server
+	// пересоздают coffeely_test через DROP DATABASE ... FORCE, и при
+	// параллельном запуске пакетов наш LISTEN-коннект умирал вместе с БД.
 	dsn := os.Getenv("COFFEELY_TEST_DSN")
 	if dsn == "" {
-		dsn = "postgres://coffeely:coffeely@localhost:5432/coffeely_test?sslmode=disable"
+		dsn = "postgres://coffeely:coffeely@localhost:5432/postgres?sslmode=disable"
 	}
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {

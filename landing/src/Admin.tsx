@@ -1305,7 +1305,7 @@ function BillingAdmin({ secret }: { secret: string }) {
   }
 
   async function grantPayment(p: AdminBillingPoint) {
-    const monthsRaw = window.prompt(`Сколько месяцев оплатить для «${p.point_title}»?`, "1");
+    const monthsRaw = window.prompt(`Сколько месяцев оплатить для «${p.title}»?`, "1");
     if (monthsRaw === null) return;
     const months = Number.parseInt(monthsRaw, 10);
     if (!Number.isFinite(months) || months < 1 || months > 12) {
