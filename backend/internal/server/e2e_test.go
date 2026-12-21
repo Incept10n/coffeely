@@ -32,6 +32,42 @@ const (
 	mockEmail = "yandex.user@example.com"
 )
 
+// middayTimezone — таймзона, в которой сейчас около полудня. Тесты точек с
+// рабочими часами не должны зависеть от времени прогона: за несколько минут
+// до полуночи окно выдачи не помещается в рабочий день, и создание заказа
+// корректно возвращает 409 point_closing. Часы точки задаются в её timezone,
+// поэтому тест переводит точку в «полуденную» зону.
+func middayTimezone() string {
+	offset := (12 - time.Now().UTC().Hour() + 24) % 24
+	if offset > 12 {
+		offset -= 24
+	}
+	switch {
+	case offset == 0:
+		return "UTC"
+	case offset > 0:
+		return fmt.Sprintf("Etc/GMT-%d", offset)
+	default:
+		return fmt.Sprintf("Etc/GMT+%d", -offset)
+	}
+}
+
+// useMiddayTimezone переводит точку в таймзону полудня и возвращает её.
+func useMiddayTimezone(t *testing.T, e *testEnv, pointID string) *time.Location {
+	t.Helper()
+	tz := middayTimezone()
+	if _, err := e.pool.Exec(context.Background(),
+		`UPDATE points SET timezone = $1 WHERE id = $2`, tz, pointID,
+	); err != nil {
+		t.Fatalf("timezone точки %s: %v", pointID, err)
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		t.Fatalf("LoadLocation(%s): %v", tz, err)
+	}
+	return loc
+}
+
 type testEnv struct {
 	pool *pgxpool.Pool
 	// app — сервер с фоновыми петлями; заполняется тестами, которым нужен

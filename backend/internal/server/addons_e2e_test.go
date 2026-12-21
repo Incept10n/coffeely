@@ -109,6 +109,9 @@ func TestAddonsAndAcceptEtaE2E(t *testing.T) {
 	if pointID == "" {
 		t.Fatalf("нет id точки: %v", resp)
 	}
+	// Часы точки — в её таймзоне; ставим полуденную, чтобы окно выдачи
+	// помещалось в рабочий день независимо от времени прогона.
+	useMiddayTimezone(t, e, pointID)
 	capacity, _ := resp["capacity_config"].(map[string]any)
 	if capacity["accept_eta_minutes"] != float64(7) {
 		t.Fatalf("accept_eta_minutes не сохранилась: %v", capacity)

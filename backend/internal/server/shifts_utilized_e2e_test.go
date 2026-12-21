@@ -54,6 +54,11 @@ func TestBaristaShiftsE2E(t *testing.T) {
 	}
 	pointA, _ := seedOwnedPoint(t, e, ownerID, "Основная точка")
 	pointB, menuB := seedOwnedPoint(t, e, ownerID, "Точка по графику")
+	// Рабочий день точки — в её таймзоне. Полуденная зона делает тест
+	// независимым от времени прогона: перед полуночью окно выдачи уже не
+	// помещается в рабочий день и заказ получает 409 point_closing.
+	loc := useMiddayTimezone(t, e, pointA)
+	useMiddayTimezone(t, e, pointB)
 
 	var baristaID string
 	if err := e.pool.QueryRow(ctx,
@@ -78,8 +83,7 @@ func TestBaristaShiftsE2E(t *testing.T) {
 	}
 	clientAccess, _ := tokensFrom(t, resp)
 
-	moscow, _ := time.LoadLocation("Europe/Moscow")
-	nowLocal := time.Now().In(moscow)
+	nowLocal := time.Now().In(loc)
 	today := nowLocal.Format("2006-01-02")
 	tomorrow := nowLocal.AddDate(0, 0, 1).Format("2006-01-02")
 
