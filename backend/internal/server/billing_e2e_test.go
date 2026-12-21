@@ -36,6 +36,7 @@ func TestBillingGatesE2E(t *testing.T) {
 		t.Fatalf("создание точки: %d: %v", status, resp)
 	}
 	pointID, _ := resp["id"].(string)
+	useMiddayTimezone(t, e, pointID)
 	if code, _ := resp["payment_code"].(string); !strings.HasPrefix(code, "CF-") {
 		t.Fatalf("у точки нет кода платежа: %v", resp)
 	}

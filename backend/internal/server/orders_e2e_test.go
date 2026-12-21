@@ -42,6 +42,9 @@ func seedKDS(t *testing.T, e *testEnv) (pointID, menuA, menuB, baristaAccess, cl
 	).Scan(&pointID); err != nil {
 		t.Fatalf("seed point: %v", err)
 	}
+	// Полуденная таймзона: иначе перед полуночью окно выдачи не помещается
+	// в рабочий день и заказ получает 409 point_closing.
+	useMiddayTimezone(t, e, pointID)
 	if err := e.pool.QueryRow(ctx,
 		`INSERT INTO menu_items (point_id, title, price_minor, prep_seconds) VALUES ($1, 'Капучино', 25000, 180) RETURNING id`,
 		pointID,

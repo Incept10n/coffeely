@@ -37,6 +37,10 @@ func seedClientFlow(t *testing.T, e *testEnv) (pointTight, pointDefault, menuID 
 	).Scan(&pointDefault); err != nil {
 		t.Fatalf("seed default point: %v", err)
 	}
+	// Полуденная таймзона: иначе перед полуночью окно выдачи не помещается
+	// в рабочий день и заказ получает 409 point_closing.
+	useMiddayTimezone(t, e, pointTight)
+	useMiddayTimezone(t, e, pointDefault)
 	if err := e.pool.QueryRow(ctx,
 		`INSERT INTO menu_items (point_id, title, price_minor, prep_seconds) VALUES ($1, 'Эспрессо', 15000, 120) RETURNING id`,
 		pointTight,
