@@ -141,6 +141,13 @@ export default function App() {
   if (path.startsWith("/owner/analytics")) return <OwnerAnalytics />;
   if (path.startsWith("/owner")) return <OwnerCabinet />;
   if (path.startsWith("/offer-owners")) return <LegalPage kind="offer-owners" fallbackTitle="Публичная оферта для владельцев кофеен" />;
+  // Архива редакций нет: в оферте остаётся только дата вступления в силу и
+  // перечень изменений (Приложение № 2). Старые ссылки ведут на действующую
+  // редакцию, чтобы /offer/archive не показывал её под видом архива.
+  if (path === "/offer/archive" || path.startsWith("/offer/archive/")) {
+    window.location.replace("/offer");
+    return null;
+  }
   if (path.startsWith("/offer")) return <LegalPage kind="offer-guests" fallbackTitle="Публичная оферта для гостей" />;
   if (path.startsWith("/privacy")) return <LegalPage kind="privacy" fallbackTitle="Политика обработки персональных данных" />;
   if (path.startsWith("/map")) return <MapPage />;

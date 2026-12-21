@@ -46,9 +46,9 @@ var catalog = []Document{
 	{
 		Kind:        "offer-guests",
 		Title:       "Публичная оферта для гостей",
-		Version:     "1.1",
+		Version:     "1.2",
 		Revision:    revision(offerGuestsMD),
-		PublishedAt: "2026-12-02",
+		PublishedAt: "2026-12-21",
 		AppliesTo:   []string{"client", "barista"},
 		ContentMD:   strings.TrimSpace(offerGuestsMD) + "\n",
 	},
