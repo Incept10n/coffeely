@@ -55,9 +55,9 @@ var catalog = []Document{
 	{
 		Kind:        "offer-owners",
 		Title:       "Публичная оферта для владельцев кофеен",
-		Version:     "1.0",
+		Version:     "1.1",
 		Revision:    revision(offerOwnersMD),
-		PublishedAt: "2026-11-21",
+		PublishedAt: "2026-12-24",
 		AppliesTo:   []string{"owner"},
 		ContentMD:   strings.TrimSpace(offerOwnersMD) + "\n",
 	},

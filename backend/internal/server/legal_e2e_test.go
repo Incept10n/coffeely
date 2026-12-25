@@ -31,6 +31,13 @@ func TestLegalDocumentsE2E(t *testing.T) {
 	if doc["content_md"] == "" {
 		t.Fatal("offer-guests: пустой текст")
 	}
+	status, doc = e.doJSON(t, "GET", "/legal/documents/offer-owners", "", nil)
+	if status != http.StatusOK || doc["version"] != "1.1" {
+		t.Fatalf("offer-owners: %d %v", status, doc)
+	}
+	if doc["content_md"] == "" {
+		t.Fatal("offer-owners: пустой текст")
+	}
 	if status, _ := e.doJSON(t, "GET", "/legal/documents/unknown", "", nil); status != http.StatusNotFound {
 		t.Fatalf("неизвестный документ: ждём 404, получили %d", status)
 	}
