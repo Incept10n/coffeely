@@ -153,11 +153,20 @@ func TestBillingGatesE2E(t *testing.T) {
 		t.Fatalf("история платежей: %v", resp["payments"])
 	}
 
-	// Просрочка: даты в прошлом, триал закончился — точка скрыта.
+	// Просрочка: сразу после окончания периода (без грейса) точка скрыта,
+	// статус suspended, заказ отклоняется.
 	if _, err := e.pool.Exec(ctx,
-		`UPDATE points SET paid_until = current_date - 10, trial_ends_at = now() - interval '10 days'
+		`UPDATE points SET paid_until = current_date - 1, trial_ends_at = now() - interval '1 day'
 		 WHERE id = $1`, pointID); err != nil {
 		t.Fatalf("просрочка: %v", err)
+	}
+	status, resp = e.doJSON(t, "GET", "/admin/billing", ownerAccess, nil)
+	if status != http.StatusOK {
+		t.Fatalf("admin/billing после окончания периода: %d", status)
+	}
+	billingPoints, _ = resp["points"].([]any)
+	if bp := billingPoints[0].(map[string]any); bp["status"] != "suspended" {
+		t.Fatalf("после окончания периода точка должна быть suspended: %v", bp)
 	}
 	status, resp = e.doJSON(t, "GET", "/points", guest, nil)
 	if _, ok := findPoint(resp["points"], pointID); ok {
@@ -165,6 +174,13 @@ func TestBillingGatesE2E(t *testing.T) {
 	}
 	if status != http.StatusOK {
 		t.Fatalf("points: %d", status)
+	}
+	status, resp = e.doJSON(t, "POST", "/orders", guest, map[string]any{
+		"point_id": pointID,
+		"items":    []map[string]any{{"menu_item_id": menuID, "qty": 1}},
+	})
+	if status != http.StatusConflict || resp["code"] != "point_unpaid" {
+		t.Fatalf("заказ на просроченной точке: ждём 409 point_unpaid, получили %d: %v", status, resp)
 	}
 
 	// Ручная отметка суперадмина возвращает точку в работу.

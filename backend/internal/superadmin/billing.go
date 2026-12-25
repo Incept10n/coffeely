@@ -48,7 +48,6 @@ type BillingSummary struct {
 	PriceMinor      int64 `json:"price_minor"`
 	PointsActive    int   `json:"points_active"`
 	PointsTrial     int   `json:"points_trial"`
-	PointsGrace     int   `json:"points_grace"`
 	PointsSuspended int   `json:"points_suspended"`
 	PointsFree      int   `json:"points_free"`
 	Claimed         int   `json:"claimed"`
@@ -86,19 +85,18 @@ func (s *Store) BillingSummaryRead(ctx context.Context) (BillingSummary, error) 
 		SELECT
 			COUNT(*) FILTER (WHERE owner_id IS NOT NULL AND status = 'active'),
 			COUNT(*) FILTER (WHERE owner_id IS NOT NULL AND status = 'trial'),
-			COUNT(*) FILTER (WHERE owner_id IS NOT NULL AND status = 'grace'),
 			COUNT(*) FILTER (WHERE owner_id IS NOT NULL AND status = 'suspended'),
 			COUNT(*) FILTER (WHERE owner_id IS NULL)
 		FROM (
 			SELECT p.owner_id, `+billing.StatusExpr("p")+` AS status
 			FROM points p WHERE p.deleted_at IS NULL
-		) t`).Scan(&out.PointsActive, &out.PointsTrial, &out.PointsGrace,
+		) t`).Scan(&out.PointsActive, &out.PointsTrial,
 		&out.PointsSuspended, &out.PointsFree)
 	if err != nil {
 		return out, fmt.Errorf("superadmin: billing summary: %w", err)
 	}
 	out.MRRMinor = int64(out.PointsActive) * billing.PriceMinor
-	out.Overdue = out.PointsGrace + out.PointsSuspended
+	out.Overdue = out.PointsSuspended
 	if err := s.pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM payments WHERE status = 'claimed'`).Scan(&out.Claimed); err != nil {
 		return out, fmt.Errorf("superadmin: claimed count: %w", err)

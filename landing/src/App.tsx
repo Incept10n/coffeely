@@ -704,7 +704,7 @@ type Point = {
   verification_requested_at?: string;
   // Биллинг: точка работает, только когда verified и paid (или идёт триал).
   payment_code?: string;
-  billing_status?: "free" | "active" | "trial" | "grace" | "suspended";
+  billing_status?: "free" | "active" | "trial" | "suspended";
   paid_until?: string;
   trial_ends_at?: string;
   trial_used?: boolean;
@@ -783,7 +783,7 @@ type BillingPoint = {
   paid_until?: string;
   trial_ends_at?: string;
   trial_used: boolean;
-  status: "free" | "active" | "trial" | "grace" | "suspended";
+  status: "free" | "active" | "trial" | "suspended";
   days_left: number;
   amount_minor: number;
 };
@@ -848,10 +848,6 @@ function billingLabel(p: BillingPoint): string {
       return p.trial_ends_at
         ? `первый месяц бесплатно до ${fmtDate(p.trial_ends_at)}`
         : "первый месяц бесплатно";
-    case "grace":
-      return p.days_left < 0
-        ? `оплата просрочена на ${Math.abs(p.days_left)} дн. — точка ещё работает`
-        : `оплатите в течение ${p.days_left} дн.`;
     default:
       if (p.verification_status !== "approved") return "ожидает проверки адреса";
       return p.trial_used ? "не оплачена — гости точку не видят" : "первый месяц бесплатно";
@@ -861,7 +857,6 @@ function billingLabel(p: BillingPoint): string {
 function billingTone(p: BillingPoint): string {
   if (p.status === "active") return "badge badge--approved";
   if (p.status === "trial" || p.status === "free") return "badge";
-  if (p.status === "grace") return "badge badge--pending";
   if (p.verification_status !== "approved") return "badge badge--pending";
   if (!p.trial_used) return "badge";
   return "badge badge--rejected";
@@ -2112,9 +2107,6 @@ function PointRow({
           ) : null}
           {point.billing_status === "trial" ? (
             <span className="badge"> · первый месяц до {fmtDate(point.trial_ends_at)}</span>
-          ) : null}
-          {point.billing_status === "grace" ? (
-            <span className="badge badge--pending"> · оплата просрочена</span>
           ) : null}
           {point.billing_status === "suspended" && status === "approved" ? (
             <span className={point.trial_used ? "badge badge--rejected" : "badge badge--pending"}>

@@ -23,10 +23,6 @@ const PriceMinor int64 = 150000
 const (
 	// TrialDays — длительность пробного месяца.
 	TrialDays = 30
-	// PaidGraceDays — сколько дней после paid_until точка ещё работает.
-	PaidGraceDays = 7
-	// TrialGraceDays — сколько дней после конца триала точка ещё работает.
-	TrialGraceDays = 3
 )
 
 // Статусы точки для кабинета и внутренней админки.
@@ -34,7 +30,6 @@ const (
 	StatusFree      = "free"      // seed-точка без владельца, биллингу не подлежит
 	StatusActive    = "active"    // paid_until в будущем
 	StatusTrial     = "trial"     // идёт пробный месяц
-	StatusGrace     = "grace"     // период кончился, но грейс ещё не истёк
 	StatusSuspended = "suspended" // точка не работает для гостей
 )
 
@@ -42,13 +37,14 @@ const (
 // выражение применяется в списке точек и при создании заказа: если проверять
 // только видимость, заказ всё равно можно создать по прямой ссылке.
 //
-// Грейс: оплата + 7 дней, триал + 3 дня. Seed-точки без владельца — free.
+// Грейса нет: после окончания оплаченного периода или пробного месяца точка
+// перестаёт принимать гостей сразу. Seed-точки без владельца — free.
 func ServeCond(alias string) string {
 	return fmt.Sprintf(
 		"(%[1]s.owner_id IS NULL"+
-			" OR (%[1]s.paid_until IS NOT NULL AND %[1]s.paid_until >= current_date - %[2]d)"+
-			" OR (%[1]s.trial_ends_at IS NOT NULL AND %[1]s.trial_ends_at > now() - interval '%[3]d days'))",
-		alias, PaidGraceDays, TrialGraceDays)
+			" OR (%[1]s.paid_until IS NOT NULL AND %[1]s.paid_until >= current_date)"+
+			" OR (%[1]s.trial_ends_at IS NOT NULL AND %[1]s.trial_ends_at > now()))",
+		alias)
 }
 
 // PointBilling — состояние точки для кабинета владельца и админки.
@@ -71,8 +67,6 @@ func StatusExpr(alias string) string {
 		WHEN %[1]s.owner_id IS NULL THEN 'free'
 		WHEN %[1]s.paid_until IS NOT NULL AND %[1]s.paid_until >= current_date THEN 'active'
 		WHEN %[1]s.trial_ends_at IS NOT NULL AND %[1]s.trial_ends_at > now() THEN 'trial'
-		WHEN %[1]s.trial_ends_at IS NOT NULL AND %[1]s.trial_ends_at > now() - interval '3 days' THEN 'grace'
-		WHEN %[1]s.paid_until IS NOT NULL AND %[1]s.paid_until >= current_date - 7 THEN 'grace'
 		ELSE 'suspended'
 	END`, alias)
 }
@@ -149,12 +143,13 @@ func EffectiveEnd(paidUntil, trialEndsAt *time.Time, now time.Time) (time.Time, 
 
 // ReminderKind — какое письмо отправить при таком остатке дней. Пустая строка —
 // письмо не нужно. Разовое «за 7 дней» уходит один раз на период, дальше с
-// −3 и до недели после окончания — ежедневно.
+// −3 и до дня окончания — ежедневно. После окончания периода точка уже
+// отключена и напоминать по ней не нужно.
 func ReminderKind(daysLeft int) string {
 	if daysLeft == 7 {
 		return "reminder_7"
 	}
-	if daysLeft <= 3 && daysLeft >= -PaidGraceDays {
+	if daysLeft <= 3 && daysLeft >= 0 {
 		return "reminder_daily"
 	}
 	return ""

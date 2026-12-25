@@ -1191,7 +1191,7 @@ type AdminBillingPoint = {
   paid_until?: string;
   trial_ends_at?: string;
   trial_used: boolean;
-  status: "free" | "active" | "trial" | "grace" | "suspended";
+  status: "free" | "active" | "trial" | "suspended";
   days_left: number;
   amount_minor: number;
 };
@@ -1217,7 +1217,6 @@ type AdminBillingSummary = {
   price_minor: number;
   points_active: number;
   points_trial: number;
-  points_grace: number;
   points_suspended: number;
   points_free: number;
   claimed: number;
@@ -1235,7 +1234,6 @@ const ADMIN_BILLING_LABEL: Record<AdminBillingPoint["status"], string> = {
   free: "бесплатная",
   active: "оплачена",
   trial: "триал",
-  grace: "просрочка",
   suspended: "не оплачена",
 };
 
@@ -1354,7 +1352,7 @@ function BillingAdmin({ secret }: { secret: string }) {
           <Kpi
             label="Просрочка"
             value={numFmt.format(s.overdue)}
-            hint={`грейс ${s.points_grace} · отключено ${s.points_suspended}`}
+            hint={`точек без оплаты: ${s.points_suspended}`}
             tone={s.overdue > 0 ? "warn" : "good"}
           />
           <Kpi
@@ -1470,7 +1468,7 @@ function BillingAdmin({ secret }: { secret: string }) {
                   <td className="admin__sub">{p.payment_code}</td>
                   <td className="admin__sub">
                     {ADMIN_BILLING_LABEL[p.status]}
-                    {p.status === "grace" || p.status === "suspended" ? ` (${p.days_left} дн.)` : ""}
+                    {p.status === "suspended" ? ` (${p.days_left} дн.)` : ""}
                   </td>
                   <td className="admin__sub">{p.paid_until || "—"}{p.trial_ends_at ? ` · триал до ${p.trial_ends_at}` : ""}</td>
                   <td>

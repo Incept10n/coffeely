@@ -48,7 +48,7 @@ func TestReminderKind(t *testing.T) {
 		4:  "",
 		3:  "reminder_daily",
 		0:  "reminder_daily",
-		-7: "reminder_daily",
+		-1: "",
 		-8: "",
 	}
 	for days, want := range cases {
@@ -60,10 +60,22 @@ func TestReminderKind(t *testing.T) {
 
 func TestServeCond(t *testing.T) {
 	got := ServeCond("p")
-	for _, want := range []string{"p.owner_id IS NULL", "p.paid_until", "p.trial_ends_at", "current_date - 7", "3 days"} {
+	for _, want := range []string{"p.owner_id IS NULL", "p.paid_until >= current_date", "p.trial_ends_at > now()"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("ServeCond не содержит %q: %s", want, got)
 		}
+	}
+	for _, unwanted := range []string{"interval", " - 7", " - 3"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("ServeCond не должен содержать грейс %q: %s", unwanted, got)
+		}
+	}
+}
+
+func TestStatusExprHasNoGrace(t *testing.T) {
+	got := StatusExpr("p")
+	if strings.Contains(got, "grace") {
+		t.Fatalf("StatusExpr не должен содержать grace: %s", got)
 	}
 }
 
