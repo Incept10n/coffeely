@@ -63,18 +63,16 @@ type Point struct {
 
 // Barista — рабочий аккаунт, созданный владельцем в кабинете.
 //
-// Password — расшифрованная обратимая копия (users.password_enc), чтобы
-// владелец видел пароль в кабинете и после перезагрузки страницы. Пустая
-// строка — аккаунт создан до миграции 000006 либо ключ сменился: пароль
-// задаётся заново через редактирование.
+// Пароль бариста хранится только необратимым argon2id-хешем
+// (users.password_hash) и нигде не возвращается. Владелец задаёт пароль при
+// создании или меняет через PATCH /admin/baristas/{id}; забытый пароль не
+// восстанавливается — владелец просто задаёт новый.
 type Barista struct {
-	ID          string `json:"id"`
-	Email       string `json:"email"`
-	PointID     string `json:"point_id"`
-	PointTitle  string `json:"point_title"`
-	CreatedAt   string `json:"created_at"`
-	Password    string `json:"password,omitempty"`
-	PasswordEnc []byte `json:"-"`
+	ID         string `json:"id"`
+	Email      string `json:"email"`
+	PointID    string `json:"point_id"`
+	PointTitle string `json:"point_title"`
+	CreatedAt  string `json:"created_at"`
 }
 
 // MenuItem — позиция меню точки. Владелец видит и скрытые позиции: их можно
@@ -417,8 +415,8 @@ func (s *Store) PointOwnedBy(ctx context.Context, ownerID, pointID string) (bool
 // CreateBarista — рабочий аккаунт баристы, принадлежащий владельцу (tx).
 // pointID необязателен: точки задаются графиком смен. Если он передан (старый
 // API/тесты), дополнительно создаётся barista_points — запасная привязка.
-// passwordEnc — обратимая копия пароля для показа владельцу в кабинете.
-func (s *Store) CreateBarista(ctx context.Context, ownerID, email, passwordHash string, passwordEnc []byte, pointID string) (Barista, error) {
+// Пароль сохраняется только необратимым хешем (passwordHash).
+func (s *Store) CreateBarista(ctx context.Context, ownerID, email, passwordHash string, pointID string) (Barista, error) {
 	var b Barista
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -427,9 +425,9 @@ func (s *Store) CreateBarista(ctx context.Context, ownerID, email, passwordHash 
 	defer tx.Rollback(ctx)
 
 	err = tx.QueryRow(ctx, `
-		INSERT INTO users (email, role, password_hash, password_enc, email_verified_at, owner_id)
-		VALUES ($1, 'barista', $2, $3, now(), $4)
-		RETURNING id, created_at::text`, email, passwordHash, passwordEnc, ownerID,
+		INSERT INTO users (email, role, password_hash, email_verified_at, owner_id)
+		VALUES ($1, 'barista', $2, now(), $3)
+		RETURNING id, created_at::text`, email, passwordHash, ownerID,
 	).Scan(&b.ID, &b.CreatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -463,13 +461,13 @@ func (s *Store) CreateBarista(ctx context.Context, ownerID, email, passwordHash 
 	return b, nil
 }
 
-// ListBaristas — все рабочие аккаунты всех точек владельца. Обратимая копия
-// пароля возвращается как есть; расшифровывает её хендлер.
+// ListBaristas — все рабочие аккаунты всех точек владельца. Пароли не
+// возвращаются: в БД хранится только необратимый хеш.
 func (s *Store) ListBaristas(ctx context.Context, ownerID string) ([]Barista, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT u.id, u.email,
 		       COALESCE(bp.point_id::text, ''), COALESCE(p.title, ''),
-		       u.created_at::text, u.password_enc
+		       u.created_at::text
 		FROM users u
 		LEFT JOIN barista_points bp ON bp.user_id = u.id
 		LEFT JOIN points p ON p.id = bp.point_id
@@ -490,7 +488,7 @@ func (s *Store) ListBaristas(ctx context.Context, ownerID string) ([]Barista, er
 	list := []Barista{}
 	for rows.Next() {
 		var b Barista
-		if err := rows.Scan(&b.ID, &b.Email, &b.PointID, &b.PointTitle, &b.CreatedAt, &b.PasswordEnc); err != nil {
+		if err := rows.Scan(&b.ID, &b.Email, &b.PointID, &b.PointTitle, &b.CreatedAt); err != nil {
 			return nil, fmt.Errorf("admin: baristas scan: %w", err)
 		}
 		list = append(list, b)
@@ -502,12 +500,11 @@ func (s *Store) ListBaristas(ctx context.Context, ownerID string) ([]Barista, er
 type BaristaPatch struct {
 	Email        *string
 	PasswordHash *string
-	PasswordEnc  []byte
 	PointID      *string
 }
 
 // UpdateBarista — меняет email, пароль и/или точку баристы. Пароль меняется
-// только вместе с хешем и шифрокопией. Смена пароля отзывает refresh-токены,
+// только вместе с необратимым хешем. Смена пароля отзывает refresh-токены,
 // чтобы старые сессии не жили со старым паролем.
 func (s *Store) UpdateBarista(ctx context.Context, ownerID, baristaID string, patch BaristaPatch) (Barista, error) {
 	var b Barista
@@ -541,10 +538,9 @@ func (s *Store) UpdateBarista(ctx context.Context, ownerID, baristaID string, pa
 	if _, err := tx.Exec(ctx, `
 		UPDATE users
 		SET email = COALESCE($2, email),
-		    password_hash = COALESCE($3, password_hash),
-		    password_enc = COALESCE($4, password_enc)
+		    password_hash = COALESCE($3, password_hash)
 		WHERE id = $1`,
-		baristaID, patch.Email, patch.PasswordHash, patch.PasswordEnc,
+		baristaID, patch.Email, patch.PasswordHash,
 	); err != nil {
 		if isUniqueViolation(err) {
 			return b, ErrEmailTaken
@@ -573,12 +569,12 @@ func (s *Store) UpdateBarista(ctx context.Context, ownerID, baristaID string, pa
 	err = tx.QueryRow(ctx, `
 		SELECT u.id, u.email,
 		       COALESCE(bp.point_id::text, ''), COALESCE(p.title, ''),
-		       u.created_at::text, u.password_enc
+		       u.created_at::text
 		FROM users u
 		LEFT JOIN barista_points bp ON bp.user_id = u.id
 		LEFT JOIN points p ON p.id = bp.point_id
 		WHERE u.id = $1`, baristaID,
-	).Scan(&b.ID, &b.Email, &b.PointID, &b.PointTitle, &b.CreatedAt, &b.PasswordEnc)
+	).Scan(&b.ID, &b.Email, &b.PointID, &b.PointTitle, &b.CreatedAt)
 	if err != nil {
 		return b, fmt.Errorf("admin: barista reload: %w", err)
 	}

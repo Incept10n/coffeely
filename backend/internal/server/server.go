@@ -21,7 +21,6 @@ import (
 	"github.com/Incept10n/coffeely/backend/internal/orders"
 	"github.com/Incept10n/coffeely/backend/internal/points"
 	"github.com/Incept10n/coffeely/backend/internal/push"
-	"github.com/Incept10n/coffeely/backend/internal/securebox"
 	"github.com/Incept10n/coffeely/backend/internal/shifts"
 	"github.com/Incept10n/coffeely/backend/internal/superadmin"
 )
@@ -113,9 +112,9 @@ func newApp(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, sende
 	mux.HandleFunc("POST /owners/login", authHandlers.OwnersLogin)
 
 	// Админка владельца: свои точки, меню и рабочие аккаунты бариста.
-	// Обратимые копии паролей бариста шифруются ключом из JWT_SECRET.
+	// Пароли бариста хранятся только необратимым хешем (argon2id).
 	shiftsStore := shifts.NewStore(pool)
-	adminHandlers := admin.NewHandlers(admin.NewStore(pool), securebox.New(cfg.JWTSecret), shiftsStore, admin.BillingDetails{
+	adminHandlers := admin.NewHandlers(admin.NewStore(pool), shiftsStore, admin.BillingDetails{
 		Card:       cfg.BillingCard,
 		CardHolder: cfg.BillingCardHolder,
 		Contact:    cfg.BillingContact,

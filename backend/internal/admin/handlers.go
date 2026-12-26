@@ -10,20 +10,18 @@ import (
 
 	"github.com/Incept10n/coffeely/backend/internal/auth"
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
-	"github.com/Incept10n/coffeely/backend/internal/securebox"
 	"github.com/Incept10n/coffeely/backend/internal/shifts"
 )
 
 // Handlers — эндпоинты кабинета владельца.
 type Handlers struct {
 	store   *Store
-	box     *securebox.Box
 	shifts  *shifts.Store
 	details BillingDetails
 }
 
-func NewHandlers(store *Store, box *securebox.Box, shiftStore *shifts.Store, details BillingDetails) *Handlers {
-	return &Handlers{store: store, box: box, shifts: shiftStore, details: details}
+func NewHandlers(store *Store, shiftStore *shifts.Store, details BillingDetails) *Handlers {
+	return &Handlers{store: store, shifts: shiftStore, details: details}
 }
 
 // RequireOwner — authenticate + роль owner. Админка существует только на сайте:
@@ -650,17 +648,11 @@ func (h *Handlers) CreateBarista(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	enc, err := h.box.Encrypt(req.Password)
+	barista, err := h.store.CreateBarista(r.Context(), session.UserID, req.Email, hash, req.PointID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	barista, err := h.store.CreateBarista(r.Context(), session.UserID, req.Email, hash, enc, req.PointID)
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	barista.Password = req.Password
 	httpx.WriteJSON(w, http.StatusCreated, barista)
 }
 
@@ -675,9 +667,6 @@ func (h *Handlers) ListBaristas(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
-	}
-	for i := range list {
-		h.decryptPassword(&list[i])
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"baristas": list})
 }
@@ -720,12 +709,7 @@ func (h *Handlers) UpdateBarista(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, err)
 			return
 		}
-		enc, err := h.box.Encrypt(*req.Password)
-		if err != nil {
-			httpx.WriteError(w, err)
-			return
-		}
-		patch.PasswordHash, patch.PasswordEnc = &hash, enc
+		patch.PasswordHash = &hash
 	}
 	if req.PointID != nil {
 		if *req.PointID == "" {
@@ -749,22 +733,7 @@ func (h *Handlers) UpdateBarista(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	h.decryptPassword(&barista)
-	if req.Password != nil {
-		barista.Password = *req.Password
-	}
 	httpx.WriteJSON(w, http.StatusOK, barista)
-}
-
-// decryptPassword заполняет Password из обратимой копии; сбой расшифровки
-// (старый ключ, битые данные) не ломает список — пароль просто пустой.
-func (h *Handlers) decryptPassword(b *Barista) {
-	if len(b.PasswordEnc) == 0 {
-		return
-	}
-	if pw, err := h.box.Decrypt(b.PasswordEnc); err == nil {
-		b.Password = pw
-	}
 }
 
 // GET /admin/baristas/{id}/shifts?from=YYYY-MM-DD&to=YYYY-MM-DD — график

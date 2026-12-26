@@ -564,8 +564,12 @@ func TestOwnerAdminE2E(t *testing.T) {
 		t.Fatalf("admin/baristas: статус %d: %v", status, resp)
 	}
 	baristaID, _ := resp["id"].(string)
-	if baristaID == "" || resp["password"] != "supersecret2" {
-		t.Fatalf("admin/baristas: пароль не вернулся: %v", resp)
+	if baristaID == "" {
+		t.Fatalf("admin/baristas: нет id: %v", resp)
+	}
+	// Пароль не хранится и не возвращается даже при создании.
+	if _, has := resp["password"]; has {
+		t.Fatalf("admin/baristas: пароль не должен возвращаться: %v", resp)
 	}
 
 	// бариста входит в приложение (разрешено) и видит очередь
@@ -582,14 +586,30 @@ func TestOwnerAdminE2E(t *testing.T) {
 		t.Fatalf("queue бариста: статус %d: %v", status, resp)
 	}
 
-	// пароль баристы виден владельцу и после перезагрузки страницы
+	// пароль баристы не хранится обратимо и не виден владельцу после создания
 	status, resp = e.doJSON(t, "GET", "/admin/baristas", ownerAccess, nil)
 	if status != http.StatusOK {
 		t.Fatalf("admin/baristas list: %d: %v", status, resp)
 	}
 	bList, _ := resp["baristas"].([]any)
-	if len(bList) != 1 || bList[0].(map[string]any)["password"] != "supersecret2" {
-		t.Fatalf("admin/baristas list: пароль не виден: %v", resp)
+	if len(bList) != 1 {
+		t.Fatalf("admin/baristas list: ждём 1 баристу: %v", resp)
+	}
+	bItem, _ := bList[0].(map[string]any)
+	if _, has := bItem["password"]; has {
+		t.Fatalf("admin/baristas list: пароль не должен возвращаться: %v", resp)
+	}
+	if _, has := bItem["password_enc"]; has {
+		t.Fatalf("admin/baristas list: password_enc не должен возвращаться: %v", resp)
+	}
+	var encColumns int
+	if err := e.pool.QueryRow(context.Background(), `
+		SELECT count(*) FROM information_schema.columns
+		WHERE table_name = 'users' AND column_name = 'password_enc'`).Scan(&encColumns); err != nil {
+		t.Fatalf("схема users: %v", err)
+	}
+	if encColumns != 0 {
+		t.Fatal("users.password_enc должна быть удалена: обратимое хранение паролей запрещено")
 	}
 
 	// владелец редактирует аккаунт баристы: email, пароль и точка
@@ -600,8 +620,11 @@ func TestOwnerAdminE2E(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("admin/baristas patch: %d: %v", status, resp)
 	}
-	if resp["email"] != newEmail || resp["password"] != "newsecret55" {
+	if resp["email"] != newEmail {
 		t.Fatalf("admin/baristas patch: не применилось: %v", resp)
+	}
+	if _, has := resp["password"]; has {
+		t.Fatalf("admin/baristas patch: пароль не должен возвращаться: %v", resp)
 	}
 	status, _ = e.doJSON(t, "POST", "/auth/login", "", map[string]string{"email": bEmail, "password": "supersecret2"})
 	if status != http.StatusUnauthorized {

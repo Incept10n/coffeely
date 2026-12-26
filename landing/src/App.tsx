@@ -715,7 +715,8 @@ type Barista = {
   id: string;
   email: string;
   created_at: string;
-  password?: string;
+  // Пароль сервер не хранит и не возвращает (только argon2id-хеш). Забытый
+  // пароль владелец заменяет новым через «Изменить».
   // Оставлены для старых аккаунтов: новых бариста создаём без фиксированной
   // точки, точки задаются графиком смен.
   point_id?: string;
@@ -1441,7 +1442,9 @@ function OwnerCabinet() {
         <AddBaristaForm
           points={points}
           onCreated={async () => {
-            setNotice("Бариста создан — пароль виден в списке выше.");
+            setNotice(
+              "Бариста создан. Пароль больше не показывается — если забыли, задайте новый через «Изменить».",
+            );
             const t = loadTokens();
             if (t) await refreshData(t.access);
           }}
@@ -2740,12 +2743,6 @@ function BaristaRow({
           <strong>{barista.email}</strong>
         </div>
         <div className="owner__row owner__row--tight">
-          <span className="badge">
-            пароль:{" "}
-            <code className="owner__secret">
-              {barista.password || "не сохранён — задайте заново"}
-            </code>
-          </span>
           <button
             type="button"
             className="button button--ghost"
@@ -3029,7 +3026,7 @@ function EditBaristaForm({
   onSaved: () => void | Promise<void>;
 }) {
   const [email, setEmail] = useState(barista.email);
-  const [password, setPassword] = useState(barista.password ?? "");
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -3065,23 +3062,37 @@ function EditBaristaForm({
           <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
         </label>
         <label className="field">
-          <span>Пароль — виден владельцу и баристе</span>
+          <span>Новый пароль (мин. 8)</span>
           <input
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             minLength={8}
             placeholder="пусто — не менять"
-            autoComplete="off"
+            autoComplete="new-password"
           />
         </label>
       </div>
       <p className="owner__hint owner__hint--tight">
+        Пароль хранится только в виде необратимого хеша и после сохранения не
+        показывается. Если бариста забыл пароль — задайте новый: старый перестанет
+        действовать, а сессии бариста завершатся.
+      </p>
+      <p className="owner__hint owner__hint--tight">
         Точки не привязываются к аккаунту — откройте «График» и расставьте смены.
       </p>
       {error && <p className="owner__error">{error}</p>}
-      <button className="button" disabled={busy}>
-        {busy ? "Сохраняем…" : "Сохранить баристу"}
-      </button>
+      <div className="owner__row">
+        <button
+          type="button"
+          className="button button--ghost"
+          onClick={() => setPassword(generatePassword())}
+        >
+          Сгенерировать пароль
+        </button>
+        <button className="button" disabled={busy}>
+          {busy ? "Сохраняем…" : "Сохранить баристу"}
+        </button>
+      </div>
     </form>
   );
 }
@@ -3116,6 +3127,18 @@ function workHoursLabel(start: string, end: string): string {
   return `${start}–${end}`;
 }
 
+// Пароль генерируется в браузере владельца и уходит на сервер только в момент
+// создания или смены. Сервер хранит лишь необратимый хеш и обратно пароль не
+// возвращает; забытый пароль заменяется новым.
+function generatePassword(): string {
+  const alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const values = new Uint32Array(12);
+  crypto.getRandomValues(values);
+  let out = "";
+  for (let i = 0; i < values.length; i++) out += alphabet[values[i] % alphabet.length];
+  return out;
+}
+
 function AddBaristaForm({
   points,
   onCreated,
@@ -3127,13 +3150,6 @@ function AddBaristaForm({
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  function randomPassword() {
-    const alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
-    let out = "";
-    for (let i = 0; i < 12; i++) out += alphabet[Math.floor(Math.random() * alphabet.length)];
-    setPassword(out);
-  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -3174,11 +3190,20 @@ function AddBaristaForm({
         </label>
       </div>
       <p className="owner__hint owner__hint--tight">
+        Пароль сохраняется только в виде необратимого хеша и после создания не
+        показывается. Передайте его баристе сразу; если забудете — задайте новый
+        через «Изменить».
+      </p>
+      <p className="owner__hint owner__hint--tight">
         Точки задаются графиком: создайте аккаунт, затем откройте «График» и
         расставьте смены.
       </p>
       <div className="owner__row">
-        <button type="button" className="button button--ghost" onClick={randomPassword}>
+        <button
+          type="button"
+          className="button button--ghost"
+          onClick={() => setPassword(generatePassword())}
+        >
           Сгенерировать пароль
         </button>
         <button className="button" disabled={busy}>

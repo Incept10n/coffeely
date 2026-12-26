@@ -897,15 +897,6 @@ p {
   cursor: pointer;
 }
 
-.owner__secret {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-  color: var(--espresso);
-  background: var(--cream-2);
-  padding: 2px 7px;
-  border-radius: 6px;
-}
-
 /* График бариста: месяц, дни со сменами и форма добавления. */
 .schedule {
   margin-top: 16px;
