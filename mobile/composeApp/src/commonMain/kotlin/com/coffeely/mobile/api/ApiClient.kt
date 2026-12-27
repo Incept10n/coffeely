@@ -2,6 +2,7 @@ package com.coffeely.mobile.api
 
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.plugins.UserAgent
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
@@ -45,6 +46,11 @@ class ApiClient(baseUrl: String = platformApiBaseUrl()) {
             json(this@ApiClient.json)
         }
         install(WebSockets)
+        // Вместо дефолтного «ktor-client» — приложение, сборка, ОС и устройство:
+        // этот User-Agent сохраняется в акцептах документов как доказательство.
+        install(UserAgent) {
+            agent = platformUserAgent
+        }
     }
 
     // Обновление access-токена сериализуем: параллельные 401 не должны
