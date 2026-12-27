@@ -108,9 +108,9 @@ func (s *Store) AcceptMany(ctx context.Context, userID, email, ip, userAgent str
 		var at time.Time
 		err := tx.QueryRow(ctx, `
 			INSERT INTO legal_acceptances
-			    (user_id, email, document_kind, document_version, document_hash,
+			    (user_id, account_ref, email, document_kind, document_version, document_hash,
 			     document_sha256, ip, user_agent)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			VALUES ($1, $1, $2, $3, $4, $5, $6, $7, $8)
 			ON CONFLICT (user_id, document_kind, document_version, document_hash)
 			DO NOTHING
 			RETURNING accepted_at`,

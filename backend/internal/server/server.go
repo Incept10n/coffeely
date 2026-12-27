@@ -41,6 +41,7 @@ type App struct {
 	// LegalMail — очередь писем-подтверждений акцепта документов. nil, если
 	// почта не настроена.
 	LegalMail *legal.MailQueue
+	pool      *pgxpool.Pool
 }
 
 // NewApp собирает приложение; почтовый отправитель выбирается по конфигу.
@@ -241,7 +242,7 @@ func newApp(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, sende
 		}
 	}
 
-	return &App{Handler: httpx.LogRequests(mux), Push: pushService, Bus: ordersHub, Notify: notify, LegalMail: legalMail}
+	return &App{Handler: httpx.LogRequests(mux), Push: pushService, Bus: ordersHub, Notify: notify, LegalMail: legalMail, pool: pool}
 }
 
 // Run поднимает фоновые петли до отмены контекста: воркер push-очереди,
@@ -251,7 +252,8 @@ func (a *App) Run(ctx context.Context) {
 	if a.Notify != nil {
 		go a.Notify.Run(ctx)
 	}
-	go a.LegalMail.Run(ctx) // nil-safe: без почты очередь не поднимается
+	go a.LegalMail.Run(ctx)            // nil-safe: без почты очередь не поднимается
+	go legal.RunRetention(ctx, a.pool) // аккаунт жив + 3 года после последнего акцепта
 	a.Push.Run(ctx)
 }
 

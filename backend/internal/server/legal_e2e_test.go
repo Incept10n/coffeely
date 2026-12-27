@@ -25,14 +25,14 @@ func TestLegalDocumentsE2E(t *testing.T) {
 		t.Fatalf("ожидали 3 документа, получили %d", len(docs))
 	}
 	status, doc := e.doJSON(t, "GET", "/legal/documents/offer-guests", "", nil)
-	if status != http.StatusOK || doc["version"] != "1.3" {
+	if status != http.StatusOK || doc["version"] != "1.4" {
 		t.Fatalf("offer-guests: %d %v", status, doc)
 	}
 	if doc["content_md"] == "" {
 		t.Fatal("offer-guests: пустой текст")
 	}
 	status, doc = e.doJSON(t, "GET", "/legal/documents/offer-owners", "", nil)
-	if status != http.StatusOK || doc["version"] != "1.1" {
+	if status != http.StatusOK || doc["version"] != "1.2" {
 		t.Fatalf("offer-owners: %d %v", status, doc)
 	}
 	if doc["content_md"] == "" {
@@ -70,7 +70,7 @@ func TestLegalDocumentsE2E(t *testing.T) {
 		t.Fatalf("владелец: %d %v", status, resp)
 	}
 	status, _ = e.doJSON(t, "POST", "/legal/acceptance", ownerAccess, map[string]any{
-		"documents": []map[string]string{{"kind": "offer-guests", "version": "1.3"}},
+		"documents": []map[string]string{{"kind": "offer-guests", "version": "1.4"}},
 	})
 	if status != http.StatusBadRequest {
 		t.Fatalf("владелец принимает чужой документ: ждём 400, получили %d", status)

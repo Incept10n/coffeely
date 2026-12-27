@@ -1546,7 +1546,8 @@ function LegalAcceptances({ secret }: { secret: string }) {
         <h2 className="admin__panel-title">Согласия на документы</h2>
         <p className="admin__panel-hint">
           Кто принял редакцию, когда, с какого IP и клиента. В CSV — полный
-          SHA-256 текста. В отчёте — 90 дней, в базе — бессрочно.
+          SHA-256 текста. В отчёте — 90 дней; в базе — пока аккаунт активен и
+          ещё 3 года после его удаления (от последнего акцепта).
         </p>
       </div>
       {error && <p className="owner__error">{error}</p>}
