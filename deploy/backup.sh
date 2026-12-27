@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Бэкап Postgres coffeely (AIK-13: инфраструктура должна работать без ухода).
-# Cron на VPS: 0 3 * * * /srv/coffeely/deploy/backup.sh >> /var/log/coffeely-backup.log 2>&1
+# Cron на VPS: 0 4 * * * /srv/coffeely/deploy/backup.sh >> /var/log/coffeely-backup.log 2>&1
 #
 # Переменные берутся из deploy/.env.prod (лежит рядом со скриптом).
 set -euo pipefail
