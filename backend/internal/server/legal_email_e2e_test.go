@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLegalAcceptanceEmailE2E(t *testing.T) {
@@ -100,6 +101,30 @@ func TestLegalAcceptanceEmailE2E(t *testing.T) {
 	}
 	if len(mail.sentEmails()) != 1 {
 		t.Fatal("при сбое почты не должно быть новых доставленных писем")
+	}
+	// 2a. Число попыток не ограничено: после сотни ошибок задание остаётся
+	//     pending, failed_at не ставится, backoff упирается в 1 час.
+	if _, err := e.pool.Exec(t.Context(), `
+		UPDATE legal_email_outbox SET attempts = 100, next_at = now() - interval '1 second'
+		WHERE sent_at IS NULL AND failed_at IS NULL`); err != nil {
+		t.Fatalf("подготовка attempts=100: %v", err)
+	}
+	if n := app.LegalMail.Drain(t.Context()); n != 1 {
+		t.Fatalf("Drain на 101-й попытке: ждём 1, получили %d", n)
+	}
+	var manyAttempts int
+	var manyNextAt time.Time
+	var failedAt *string
+	if err := e.pool.QueryRow(t.Context(), `
+		SELECT attempts, next_at, failed_at::text
+		FROM legal_email_outbox ORDER BY id DESC LIMIT 1`).Scan(&manyAttempts, &manyNextAt, &failedAt); err != nil {
+		t.Fatalf("outbox row после 101-й попытки: %v", err)
+	}
+	if manyAttempts != 101 || failedAt != nil {
+		t.Fatalf("после 101-й попытки: attempts=%d failed_at=%v", manyAttempts, failedAt)
+	}
+	if wait := time.Until(manyNextAt); wait < 55*time.Minute || wait > 61*time.Minute {
+		t.Fatalf("после 101-й попытки next_at через %v, ждём ~1 час", wait)
 	}
 	// Почта ожила — возвращаем задание к отправке.
 	mail.mu.Lock()

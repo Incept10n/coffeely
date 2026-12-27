@@ -21,12 +21,15 @@ type Mailer interface {
 
 const (
 	mailBatch    = 10
-	mailMaxTries = 10
 	mailInterval = 30 * time.Second
 )
 
-// mailBackoff — паузы между попытками: письмо-подтверждение акцепта должно
-// дойти даже при коротком сбое Exchange, но не бесконечно долбить его.
+// mailBackoff — паузы между попытками: письмо-подтверждение акцепта
+// юридически значимое и должно дойти, даже если почта лежала долго (пароль
+// ящика поменяли, Exchange был недоступен). После последней паузы (1 час)
+// попытки продолжаются раз в час без ограничения их числа: задание не
+// становится failed_at из-за серии ошибок отправки — только при битом
+// payload. Так письмо уйдёт само, как только почта снова заработает.
 var mailBackoff = []time.Duration{
 	10 * time.Second, 30 * time.Second, 2 * time.Minute, 5 * time.Minute,
 	15 * time.Minute, 30 * time.Minute, time.Hour,
@@ -171,6 +174,10 @@ func (q *MailQueue) drainOnce(ctx context.Context) int {
 }
 
 // finish закрывает задание: успех, мягкий ретрай или окончательный отказ.
+// Ошибки отправки (сеть, Exchange, 401) не закрывают задание: оно остаётся
+// pending и повторяется с backoff до 1 ч без ограничения числа попыток.
+// failed_at ставится только при permanent (битый payload, который не
+// отправить никогда).
 func (q *MailQueue) finish(ctx context.Context, tx pgx.Tx, id int64, attempts int, sendErr error, permanent bool) {
 	next := attempts + 1
 	if sendErr == nil {
@@ -182,7 +189,7 @@ func (q *MailQueue) finish(ctx context.Context, tx pgx.Tx, id int64, attempts in
 		return
 	}
 	msg := truncateText(sendErr.Error(), 500)
-	if permanent || next >= mailMaxTries {
+	if permanent {
 		if _, err := tx.Exec(ctx, `
 			UPDATE legal_email_outbox SET failed_at = now(), attempts = $2, last_error = $3 WHERE id = $1`,
 			id, next, msg); err != nil {
