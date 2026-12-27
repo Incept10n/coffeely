@@ -46,11 +46,15 @@ fun LegalGate(api: ApiClient, content: @Composable () -> Unit) {
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var agreed by remember { mutableStateOf(false) }
+    // Отметки отдельные для каждого документа: согласие на ПД не смешано с офертой.
+    var checkedKinds by remember { mutableStateOf(setOf<String>()) }
     var openDoc by remember { mutableStateOf<LegalDocumentDto?>(null) }
+    var reloadKey by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reloadKey) {
+        loading = true
+        error = null
         api.legalStatus().fold(
             { status = it },
             { error = it.message ?: "не удалось проверить документы" },
@@ -72,7 +76,10 @@ fun LegalGate(api: ApiClient, content: @Composable () -> Unit) {
             busy = true
             error = null
             api.acceptLegal(pending.map { LegalDocRef(it.kind, it.version) }).fold(
-                { status = it },
+                {
+                    status = it
+                    checkedKinds = emptySet()
+                },
                 { error = it.message ?: "не удалось сохранить согласие" },
             )
             busy = false
@@ -84,6 +91,35 @@ fun LegalGate(api: ApiClient, content: @Composable () -> Unit) {
     when {
         loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
+        }
+
+        // Ошибка проверки не пропускает в приложение: иначе блокировку можно
+        // было бы обойти сбоем сети. Даём повторить запрос.
+        status == null -> Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Не удалось проверить документы", style = MaterialTheme.typography.headlineSmall)
+                error?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Button(
+                    onClick = { reloadKey++ },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Повторить")
+                }
+            }
         }
 
         pending.isNotEmpty() -> Surface(
@@ -129,18 +165,24 @@ fun LegalGate(api: ApiClient, content: @Composable () -> Unit) {
                         }
                     }
                 }
-                // Явное согласие: без галочки кнопка не активна. Тексты
-                // документов открываются выше отдельными кнопками.
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = agreed, onCheckedChange = { agreed = it })
-                    Text(
-                        "Согласен с обработкой персональных данных и публичной " +
-                            "офертой для клиентов",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                // Явное согласие: отдельная галочка на каждый документ, без
+                // всех отметок кнопка не активна. Тексты открываются выше.
+                pending.forEach { doc ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = doc.kind in checkedKinds,
+                            onCheckedChange = { on ->
+                                checkedKinds = if (on) checkedKinds + doc.kind else checkedKinds - doc.kind
+                            },
+                        )
+                        Text(
+                            legalConsentLabel(doc.kind),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
                 error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -150,7 +192,7 @@ fun LegalGate(api: ApiClient, content: @Composable () -> Unit) {
                 } else {
                     Button(
                         onClick = ::accept,
-                        enabled = agreed,
+                        enabled = pending.isNotEmpty() && pending.all { it.kind in checkedKinds },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Принимаю и продолжаю")
@@ -165,6 +207,14 @@ fun LegalGate(api: ApiClient, content: @Composable () -> Unit) {
     openDoc?.let { doc ->
         LegalDocDialog(doc = doc, onClose = { openDoc = null })
     }
+}
+
+// Подпись отдельной галочки согласия для каждого вида юридического документа.
+internal fun legalConsentLabel(kind: String): String = when (kind) {
+    "privacy" -> "Даю согласие на обработку персональных данных"
+    "offer-guests" -> "Принимаю публичную оферту для клиентов"
+    "offer-owners" -> "Принимаю публичную оферту для владельцев"
+    else -> "Принимаю документ"
 }
 
 // Кнопка-ссылка на документ для формы регистрации: текст открывается в диалоге.

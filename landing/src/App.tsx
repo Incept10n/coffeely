@@ -140,7 +140,7 @@ export default function App() {
   if (path.startsWith("/owner/billing")) return <OwnerBilling />;
   if (path.startsWith("/owner/analytics")) return <OwnerAnalytics />;
   if (path.startsWith("/owner")) return <OwnerCabinet />;
-  if (path.startsWith("/offer-owners")) return <LegalPage kind="offer-owners" fallbackTitle="Публичная оферта для владельцев кофеен" />;
+  if (path.startsWith("/offer-owners")) return <LegalPage kind="offer-owners" fallbackTitle="Публичная оферта для владельцев" />;
   // Архива редакций нет: в оферте остаётся только дата вступления в силу и
   // перечень изменений (Приложение № 2). Старые ссылки ведут на действующую
   // редакцию, чтобы /offer/archive не показывал её под видом архива.
@@ -148,7 +148,7 @@ export default function App() {
     window.location.replace("/offer");
     return null;
   }
-  if (path.startsWith("/offer")) return <LegalPage kind="offer-guests" fallbackTitle="Публичная оферта для гостей" />;
+  if (path.startsWith("/offer")) return <LegalPage kind="offer-guests" fallbackTitle="Публичная оферта для клиентов" />;
   if (path.startsWith("/privacy")) return <LegalPage kind="privacy" fallbackTitle="Политика обработки персональных данных" />;
   if (path.startsWith("/map")) return <MapPage />;
   return <Landing />;
@@ -445,8 +445,8 @@ function LegalPage({ kind, fallbackTitle }: { kind: string; fallbackTitle: strin
         </article>
       )}
       <p className="owner__hint">
-        Другие документы: <a href="/offer">оферта для гостей</a> ·{" "}
-        <a href="/offer-owners">оферта для кофеен</a> ·{" "}
+        Другие документы: <a href="/offer">оферта для клиентов</a> ·{" "}
+        <a href="/offer-owners">оферта для владельцев</a> ·{" "}
         <a href="/privacy">политика обработки данных</a>
       </p>
     </OwnerShell>
@@ -456,7 +456,7 @@ function LegalPage({ kind, fallbackTitle }: { kind: string; fallbackTitle: strin
 function LegalLinks() {
   return (
     <span className="foot__muted foot__legal">
-      <a href="/offer">Оферта</a> · <a href="/offer-owners">Для кофеен</a> ·{" "}
+      <a href="/offer">Оферта для клиентов</a> · <a href="/offer-owners">Для владельцев</a> ·{" "}
       <a href="/privacy">Политика ПД</a>
     </span>
   );
@@ -598,7 +598,8 @@ function inlineFormat(text: string): ReactNode[] {
 function OwnerRegister() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [agreed, setAgreed] = useState(false);
+  const [agreedOffer, setAgreedOffer] = useState(false);
+  const [agreedPrivacy, setAgreedPrivacy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -608,8 +609,8 @@ function OwnerRegister() {
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!agreed) {
-      setError("Примите оферту и политику обработки данных.");
+    if (!agreedOffer || !agreedPrivacy) {
+      setError("Примите оферту и дайте согласие на обработку персональных данных.");
       return;
     }
     setBusy(true);
@@ -621,8 +622,20 @@ function OwnerRegister() {
       );
       const fresh = authResponse(data.tokens);
       saveTokens(fresh);
-      // Чекбокс уже проставлен — фиксируем акцепт текущих редакций.
-      await api("/legal/acceptance", { body: {}, token: fresh.access }).catch(() => undefined);
+      // Отдельные галочки проставлены — фиксируем акцепт явным списком
+      // документов, а не «всё, что есть у роли».
+      try {
+        const docs = await api<{ documents: { kind: string; version: string }[] }>("/legal/documents");
+        const accepted = docs.documents
+          .filter((d) => d.kind === "offer-owners" || d.kind === "privacy")
+          .map((d) => ({ kind: d.kind, version: d.version }));
+        await api("/legal/acceptance", {
+          body: { documents: accepted },
+          token: fresh.access,
+        });
+      } catch {
+        // Не блокируем вход: блокирующий экран акцепта покажется в кабинете.
+      }
       window.location.href = "/owner";
     } catch (err) {
       setError(err instanceof Error ? err.message : "ошибка сети");
@@ -657,16 +670,32 @@ function OwnerRegister() {
         <label className="field field--check">
           <input
             type="checkbox"
-            checked={agreed}
-            onChange={(e) => setAgreed(e.target.checked)}
+            checked={agreedOffer}
+            onChange={(e) => setAgreedOffer(e.target.checked)}
             required
           />
           <span>
-            Принимаю <a href="/offer-owners" target="_blank" rel="noreferrer">оферту для кофеен</a>{" "}
-            и <a href="/privacy" target="_blank" rel="noreferrer">политику обработки данных</a>
+            Принимаю{" "}
+            <a href="/offer-owners" target="_blank" rel="noreferrer">
+              публичную оферту для владельцев
+            </a>
           </span>
         </label>
-        <button className="button button--wide" disabled={busy || !agreed}>
+        <label className="field field--check">
+          <input
+            type="checkbox"
+            checked={agreedPrivacy}
+            onChange={(e) => setAgreedPrivacy(e.target.checked)}
+            required
+          />
+          <span>
+            Даю согласие на обработку персональных данных в соответствии с{" "}
+            <a href="/privacy" target="_blank" rel="noreferrer">
+              политикой обработки персональных данных
+            </a>
+          </span>
+        </label>
+        <button className="button button--wide" disabled={busy || !agreedOffer || !agreedPrivacy}>
           {busy ? "Создаём…" : "Создать кабинет"}
         </button>
       </form>
@@ -772,6 +801,17 @@ function legalHref(kind: string): string {
   if (kind === "offer-owners") return "/offer-owners";
   if (kind === "privacy") return "/privacy";
   return "/offer";
+}
+
+// Подпись отдельной галочки для каждого документа: согласие на обработку ПД
+// и принятие оферты — самостоятельные отметки, а не одна общая.
+function legalConsentText(kind: string): string {
+  if (kind === "privacy") {
+    return "Даю согласие на обработку персональных данных в соответствии с Политикой обработки персональных данных";
+  }
+  if (kind === "offer-owners") return "Принимаю публичную оферту для владельцев";
+  if (kind === "offer-guests") return "Принимаю публичную оферту для клиентов";
+  return "Принимаю документ";
 }
 
 /* --------------------------- Биллинг владельца --------------------------- */
@@ -1025,7 +1065,7 @@ function OwnerBilling() {
     // явно подтверждает достоверность данных и принятие оферты для кофеен.
     if (!window.confirm(
       "Вы подтверждаете, что указали реальные данные перевода, и принимаете " +
-      "оферту для владельцев кофеен (/offer-owners)?",
+      "публичную оферту для владельцев (/offer-owners)?",
     )) {
       return;
     }
@@ -1189,7 +1229,9 @@ function OwnerCabinet() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [legalPending, setLegalPending] = useState<LegalPendingDoc[]>([]);
   const [legalBusy, setLegalBusy] = useState(false);
-  const [legalAgreed, setLegalAgreed] = useState(false);
+  const [legalChecked, setLegalChecked] = useState<Record<string, boolean>>({});
+  const [legalLoaded, setLegalLoaded] = useState(false);
+  const [legalLoadError, setLegalLoadError] = useState<string | null>(null);
   const [legalError, setLegalError] = useState<string | null>(null);
 
   async function refreshData(token: string) {
@@ -1213,9 +1255,13 @@ function OwnerCabinet() {
     try {
       const status = await api<{ pending: LegalPendingDoc[] }>("/legal/acceptance", { token });
       setLegalPending(status.pending ?? []);
-    } catch {
-      // Проверка документов не должна ронять кабинет: если API недоступно,
-      // владелец продолжает работать, а запрос повторится при следующем входе.
+      setLegalChecked({});
+      setLegalLoaded(true);
+      setLegalLoadError(null);
+    } catch (err) {
+      // Ошибка проверки документов не пропускает в кабинет: показываем экран
+      // с кнопкой «Повторить», иначе блокировку можно было бы обойти сетевым сбоем.
+      setLegalLoadError(err instanceof Error ? err.message : "не удалось проверить документы");
     }
   }
 
@@ -1231,6 +1277,7 @@ function OwnerCabinet() {
         token: t.access,
       });
       setLegalPending(status.pending ?? []);
+      setLegalChecked({});
     } catch (err) {
       setLegalError(err instanceof Error ? err.message : "не удалось сохранить согласие");
     } finally {
@@ -1238,12 +1285,19 @@ function OwnerCabinet() {
     }
   }
 
+  const allLegalChecked =
+    legalPending.length > 0 && legalPending.every((d) => Boolean(legalChecked[d.kind]));
+
   // ApiClient сайта сам обновляет access по refresh; если сессия просрочена,
   // он шлёт событие — возвращаем владельца на вход с объяснением.
   useEffect(() => {
     const onExpired = (event: Event) => {
       const detail = (event as CustomEvent<{ message?: string }>).detail;
       setAuthNotice(detail?.message ?? "Сессия истекла — войдите снова.");
+      setLegalPending([]);
+      setLegalChecked({});
+      setLegalLoaded(false);
+      setLegalLoadError(null);
       setState("login");
     };
     window.addEventListener("coffeely:session-expired", onExpired);
@@ -1286,8 +1340,36 @@ function OwnerCabinet() {
     }} />;
   }
 
+  // Не удалось проверить акцепт — не пускаем дальше, даём повторить запрос.
+  if (!legalLoaded) {
+    return (
+      <OwnerShell
+        title="Проверяем документы"
+        subtitle="Без подтверждения актуальных редакций работа в кабинете недоступна."
+        onLogout={() => {
+          clearTokens();
+          window.location.href = "/";
+        }}
+      >
+        <section className="owner__block owner__legal-gate">
+          {legalLoadError && <p className="owner__error">{legalLoadError}</p>}
+          <button
+            className="button"
+            onClick={() => {
+              const t = loadTokens();
+              if (t) void loadLegal(t.access);
+            }}
+          >
+            Повторить
+          </button>
+        </section>
+      </OwnerShell>
+    );
+  }
+
   // Новая редакция документа блокирует кабинет до явного акцепта — тем же
-  // механизмом, что и в приложении у гостя.
+  // механизмом, что и в приложении у гостя. Галочка отдельная для каждого
+  // документа: согласие на обработку ПД не смешано с принятием оферты.
   if (legalPending.length > 0) {
     return (
       <OwnerShell
@@ -1309,22 +1391,23 @@ function OwnerCabinet() {
               </li>
             ))}
           </ul>
-          <label className="field field--check">
-            <input
-              type="checkbox"
-              checked={legalAgreed}
-              onChange={(e) => setLegalAgreed(e.target.checked)}
-            />
-            <span>
-              Согласен с обработкой персональных данных и публичной офертой для
-              владельцев кофеен
-            </span>
-          </label>
+          {legalPending.map((d) => (
+            <label className="field field--check" key={d.kind}>
+              <input
+                type="checkbox"
+                checked={Boolean(legalChecked[d.kind])}
+                onChange={(e) =>
+                  setLegalChecked((prev) => ({ ...prev, [d.kind]: e.target.checked }))
+                }
+              />
+              <span>{legalConsentText(d.kind)}</span>
+            </label>
+          ))}
           {legalError && <p className="owner__error">{legalError}</p>}
           <button
             className="button"
             onClick={() => void acceptLegal()}
-            disabled={legalBusy || !legalAgreed}
+            disabled={legalBusy || !allLegalChecked}
           >
             {legalBusy ? "Сохраняем…" : "Принимаю и продолжаю"}
           </button>

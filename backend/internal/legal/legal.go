@@ -45,7 +45,7 @@ func revision(content string) string {
 var catalog = []Document{
 	{
 		Kind:        "offer-guests",
-		Title:       "Публичная оферта для гостей",
+		Title:       "Публичная оферта для клиентов",
 		Version:     "1.3",
 		Revision:    revision(offerGuestsMD),
 		PublishedAt: "2026-12-22",
@@ -54,7 +54,7 @@ var catalog = []Document{
 	},
 	{
 		Kind:        "offer-owners",
-		Title:       "Публичная оферта для владельцев кофеен",
+		Title:       "Публичная оферта для владельцев",
 		Version:     "1.1",
 		Revision:    revision(offerOwnersMD),
 		PublishedAt: "2026-12-24",

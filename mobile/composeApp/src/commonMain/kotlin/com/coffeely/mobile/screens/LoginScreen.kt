@@ -77,8 +77,8 @@ fun LoginScreen(api: ApiClient, notice: String? = null, onLoggedIn: (UserDto) ->
 
     suspend fun enter(resp: AuthResponse, acceptTerms: Boolean = false) {
         TokenStore.set(resp.tokens.access_token, resp.tokens.refresh_token)
-        // Регистрация уже содержит обязательный чекбокс — фиксируем акцепт
-        // сразу, чтобы после входа не показывать тот же запрос повторно.
+        // Регистрация уже содержит отдельные галочки за оферту и согласие на
+        // обработку ПД — фиксируем акцепт сразу, без повторного запроса.
         if (acceptTerms) api.acceptLegal()
         showRegister = false
         verifyTarget = null
@@ -273,8 +273,10 @@ fun LoginScreen(api: ApiClient, notice: String? = null, onLoggedIn: (UserDto) ->
     if (showRegister) {
         var regEmail by remember { mutableStateOf(email) }
         var regPassword by remember { mutableStateOf(password) }
-        var agreed by remember { mutableStateOf(false) }
-        val canSubmit = regEmail.isNotBlank() && regPassword.length >= 8 && agreed && !busy
+        var agreedOffer by remember { mutableStateOf(false) }
+        var agreedPrivacy by remember { mutableStateOf(false) }
+        val canSubmit = regEmail.isNotBlank() && regPassword.length >= 8 &&
+            agreedOffer && agreedPrivacy && !busy
 
         AlertDialog(
             onDismissRequest = { if (!busy) showRegister = false },
@@ -306,14 +308,25 @@ fun LoginScreen(api: ApiClient, notice: String? = null, onLoggedIn: (UserDto) ->
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    // Отдельные галочки: принятие оферты и согласие на обработку
+                    // персональных данных — самостоятельные отметки.
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(checked = agreed, onCheckedChange = { agreed = it })
+                        Checkbox(checked = agreedOffer, onCheckedChange = { agreedOffer = it })
                         Text(
-                            "Согласен с обработкой персональных данных и публичной " +
-                                "офертой для клиентов",
+                            legalConsentLabel("offer-guests"),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = agreedPrivacy, onCheckedChange = { agreedPrivacy = it })
+                        Text(
+                            legalConsentLabel("privacy"),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
