@@ -38,6 +38,9 @@ type App struct {
 	Bus     *orders.Bus
 	// Notify — письма-напоминания об оплате. nil, если почта не настроена.
 	Notify *billing.Notifier
+	// LegalMail — очередь писем-подтверждений акцепта документов. nil, если
+	// почта не настроена.
+	LegalMail *legal.MailQueue
 }
 
 // NewApp собирает приложение; почтовый отправитель выбирается по конфигу.
@@ -209,7 +212,16 @@ func newApp(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, sende
 	// Юридические документы: публичные тексты (сайт и приложение) + акцепт
 	// версий авторизованным пользователем. Новая редакция → pending →
 	// блокирующий запрос в интерфейсе до подтверждения.
-	legalHandlers := legal.NewHandlers(legal.NewStore(pool))
+	legalStore := legal.NewStore(pool)
+	var legalMailer legal.Mailer
+	if mail, ok := mailer.(legal.Mailer); ok {
+		legalMailer = mail
+	}
+	legalHandlers := legal.NewHandlers(legalStore, legalMailer)
+	var legalMail *legal.MailQueue
+	if legalMailer != nil {
+		legalMail = legal.NewMailQueue(pool, legalMailer, cfg.PublicSiteURL)
+	}
 	mux.HandleFunc("GET /legal/documents", legalHandlers.Documents)
 	mux.HandleFunc("GET /legal/documents/{kind}", legalHandlers.Document)
 	mux.Handle("GET /legal/acceptance", authenticate(http.HandlerFunc(legalHandlers.AcceptanceStatus)))
@@ -229,7 +241,7 @@ func newApp(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, sende
 		}
 	}
 
-	return &App{Handler: httpx.LogRequests(mux), Push: pushService, Bus: ordersHub, Notify: notify}
+	return &App{Handler: httpx.LogRequests(mux), Push: pushService, Bus: ordersHub, Notify: notify, LegalMail: legalMail}
 }
 
 // Run поднимает фоновые петли до отмены контекста: воркер push-очереди,
@@ -239,6 +251,7 @@ func (a *App) Run(ctx context.Context) {
 	if a.Notify != nil {
 		go a.Notify.Run(ctx)
 	}
+	go a.LegalMail.Run(ctx) // nil-safe: без почты очередь не поднимается
 	a.Push.Run(ctx)
 }
 

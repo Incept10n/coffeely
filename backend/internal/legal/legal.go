@@ -15,10 +15,14 @@ import (
 
 // Document — опубликованная редакция юридического документа.
 type Document struct {
-	Kind        string   `json:"kind"`
-	Title       string   `json:"title"`
-	Version     string   `json:"version"`
-	Revision    string   `json:"revision"`
+	Kind     string `json:"kind"`
+	Title    string `json:"title"`
+	Version  string `json:"version"`
+	Revision string `json:"revision"`
+	// SHA256 — полный SHA-256 текста ровно в том виде, в котором он отдаётся
+	// клиенту (ContentMD). Revision — короткий хеш для отслеживания изменений
+	// и совместимости с уже принятыми редакциями; доказательство — SHA256.
+	SHA256      string   `json:"sha256"`
 	PublishedAt string   `json:"published_at"`
 	AppliesTo   []string `json:"applies_to"`
 	ContentMD   string   `json:"content_md,omitempty"`
@@ -33,11 +37,24 @@ var offerOwnersMD string
 //go:embed docs/privacy.md
 var privacyMD string
 
-// revision — короткий хеш текста. Даже если версию забыли поднять, изменение
-// текста меняет revision, и пользователи снова видят запрос на акцепт.
+// servedText — текст документа ровно в том виде, в котором его получает
+// клиент через API. Его хеш и есть доказательство «что именно было показано».
+func servedText(content string) string {
+	return strings.TrimSpace(content) + "\n"
+}
+
+// revision — короткий хеш текста (legacy-формат, 16 hex). Даже если версию
+// забыли поднять, изменение текста меняет revision, и пользователи снова
+// видят запрос на акцепт. Считать по нему нельзя: он только для сверки версий.
 func revision(content string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(content)))
 	return hex.EncodeToString(sum[:])[:16]
+}
+
+// sha256Hex — полный SHA-256 текста, отдаваемого клиенту.
+func sha256Hex(content string) string {
+	sum := sha256.Sum256([]byte(servedText(content)))
+	return hex.EncodeToString(sum[:])
 }
 
 // catalog — единственный список текущих редакций. Порядок важен: в нём
@@ -48,27 +65,30 @@ var catalog = []Document{
 		Title:       "Публичная оферта для клиентов",
 		Version:     "1.3",
 		Revision:    revision(offerGuestsMD),
+		SHA256:      sha256Hex(offerGuestsMD),
 		PublishedAt: "2026-12-22",
 		AppliesTo:   []string{"client", "barista"},
-		ContentMD:   strings.TrimSpace(offerGuestsMD) + "\n",
+		ContentMD:   servedText(offerGuestsMD),
 	},
 	{
 		Kind:        "offer-owners",
 		Title:       "Публичная оферта для владельцев",
 		Version:     "1.1",
 		Revision:    revision(offerOwnersMD),
+		SHA256:      sha256Hex(offerOwnersMD),
 		PublishedAt: "2026-12-24",
 		AppliesTo:   []string{"owner"},
-		ContentMD:   strings.TrimSpace(offerOwnersMD) + "\n",
+		ContentMD:   servedText(offerOwnersMD),
 	},
 	{
 		Kind:        "privacy",
 		Title:       "Политика обработки персональных данных",
 		Version:     "2.0",
 		Revision:    revision(privacyMD),
+		SHA256:      sha256Hex(privacyMD),
 		PublishedAt: "2026-12-26",
 		AppliesTo:   []string{"client", "barista", "owner"},
-		ContentMD:   strings.TrimSpace(privacyMD) + "\n",
+		ContentMD:   servedText(privacyMD),
 	},
 }
 

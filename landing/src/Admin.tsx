@@ -1496,6 +1496,7 @@ type LegalAcceptance = {
   kind: string;
   version: string;
   hash: string;
+  sha256: string;
   accepted_at: string;
   ip: string;
   user_agent: string;
@@ -1532,9 +1533,9 @@ function LegalAcceptances({ secret }: { secret: string }) {
   function exportCsv() {
     if (!data) return;
     downloadCsv(`coffeely-legal-acceptances-${new Date().toISOString().slice(0, 10)}.csv`, [
-      ["Email", "Роль", "Документ", "Версия", "Хеш", "Принято", "IP", "User-Agent"],
+      ["Email", "Роль", "Документ", "Версия", "Хеш (revision)", "SHA-256", "Принято", "IP", "User-Agent"],
       ...data.rows.map((r) => [
-        r.email, r.role, r.kind, r.version, r.hash, r.accepted_at, r.ip, r.user_agent,
+        r.email, r.role, r.kind, r.version, r.hash, r.sha256, r.accepted_at, r.ip, r.user_agent,
       ]),
     ]);
   }
@@ -1544,8 +1545,8 @@ function LegalAcceptances({ secret }: { secret: string }) {
       <div className="admin__panel-head">
         <h2 className="admin__panel-title">Согласия на документы</h2>
         <p className="admin__panel-hint">
-          Кто принял редакцию, когда, с какого IP и клиента. Хранится 90 дней в этом
-          отчёте, в базе — бессрочно.
+          Кто принял редакцию, когда, с какого IP и клиента. В CSV — полный
+          SHA-256 текста. В отчёте — 90 дней, в базе — бессрочно.
         </p>
       </div>
       {error && <p className="owner__error">{error}</p>}
@@ -1598,7 +1599,9 @@ function LegalAcceptances({ secret }: { secret: string }) {
                     <td>{r.accepted_at}</td>
                     <td>{r.ip || "—"}</td>
                     <td className="admin__sub">{r.user_agent || "—"}</td>
-                    <td className="admin__sub">{r.hash.slice(0, 12)}</td>
+                    <td className="admin__sub" title={r.sha256 || r.hash}>
+                      {r.sha256 ? `${r.sha256.slice(0, 16)}…` : r.hash}
+                    </td>
                   </tr>
                 ))}
               </tbody>

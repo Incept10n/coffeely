@@ -1,6 +1,7 @@
 package legal
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -11,9 +12,13 @@ import (
 // Handlers — публичные документы и акцепт их версий.
 type Handlers struct {
 	store *Store
+	mail  Mailer // nil — почта не настроена (dev), письма-подтверждения не шлём
+	log   *slog.Logger
 }
 
-func NewHandlers(store *Store) *Handlers { return &Handlers{store: store} }
+func NewHandlers(store *Store, mail Mailer) *Handlers {
+	return &Handlers{store: store, mail: mail, log: slog.Default()}
+}
 
 var errDocumentNotFound = httpx.NewError(404, "document_not_found", "документ не найден")
 
@@ -94,6 +99,7 @@ func (h *Handlers) Accept(w http.ResponseWriter, r *http.Request) {
 			items = append(items, acceptItem{Kind: doc.Kind, Version: doc.Version})
 		}
 	}
+	inputs := make([]AcceptInput, 0, len(items))
 	for _, item := range items {
 		doc, found := ByKind(strings.TrimSpace(item.Kind))
 		if !found || !ApplicableKind(session.Role, doc.Kind) {
@@ -105,11 +111,32 @@ func (h *Handlers) Accept(w http.ResponseWriter, r *http.Request) {
 				"документ обновился — откройте актуальную редакцию и примите её"))
 			return
 		}
-		if err := h.store.Accept(r.Context(), session.UserID, doc.Kind, doc.Version,
-			doc.Revision, httpx.ClientIP(r), r.UserAgent()); err != nil {
-			httpx.WriteError(w, err)
-			return
-		}
+		inputs = append(inputs, AcceptInput{
+			Kind:        doc.Kind,
+			Title:       doc.Title,
+			Version:     doc.Version,
+			Revision:    doc.Revision,
+			SHA256:      doc.SHA256,
+			PublishedAt: doc.PublishedAt,
+		})
+	}
+	email, err := h.store.UserEmail(r.Context(), session.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	// Акцепт и письмо-подтверждение (через outbox) фиксируются одной
+	// транзакцией; письмо уходит и при первом акцепте, и при повторном —
+	// после обновления любой редакции, включая политику ПД.
+	inserted, err := h.store.AcceptMany(r.Context(), session.UserID, email,
+		httpx.ClientIP(r), r.UserAgent(), inputs, h.mail != nil)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if inserted > 0 {
+		h.log.Info("legal: acceptance recorded", "user_id", session.UserID, "documents", inserted,
+			"email_confirmation", h.mail != nil)
 	}
 
 	status, err := h.status(r, session.UserID, session.Role)

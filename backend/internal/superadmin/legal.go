@@ -25,6 +25,7 @@ type LegalAcceptance struct {
 	Kind       string `json:"kind"`
 	Version    string `json:"version"`
 	Hash       string `json:"hash"`
+	SHA256     string `json:"sha256"`
 	AcceptedAt string `json:"accepted_at"`
 	IP         string `json:"ip"`
 	UserAgent  string `json:"user_agent"`
@@ -70,9 +71,9 @@ func (s *Store) LegalAcceptances(ctx context.Context, days int, now time.Time) (
 	summaryRows.Close()
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT COALESCE(u.email::text, ''), COALESCE(u.role::text, ''),
+		SELECT COALESCE(NULLIF(la.email, ''), u.email::text, ''), COALESCE(u.role::text, ''),
 		       la.document_kind, la.document_version, la.document_hash,
-		       la.accepted_at, la.ip, la.user_agent
+		       la.document_sha256, la.accepted_at, la.ip, la.user_agent
 		FROM legal_acceptances la
 		LEFT JOIN users u ON u.id = la.user_id
 		WHERE la.accepted_at >= $1
@@ -88,7 +89,7 @@ func (s *Store) LegalAcceptances(ctx context.Context, days int, now time.Time) (
 		var a LegalAcceptance
 		var at time.Time
 		if err := rows.Scan(&a.Email, &a.Role, &a.Kind, &a.Version, &a.Hash,
-			&at, &a.IP, &a.UserAgent); err != nil {
+			&a.SHA256, &at, &a.IP, &a.UserAgent); err != nil {
 			return out, fmt.Errorf("superadmin: legal row scan: %w", err)
 		}
 		a.AcceptedAt = at.In(msk).Format("2006-01-02 15:04:05")

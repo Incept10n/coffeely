@@ -12,11 +12,35 @@ import (
 	"time"
 )
 
+type sentEmail struct {
+	to      string
+	subject string
+	html    string
+}
+
 type fakeMailer struct {
-	mu    sync.Mutex
-	codes map[string]string
-	fail  bool
-	sent  int
+	mu     sync.Mutex
+	codes  map[string]string
+	fail   bool
+	sent   int
+	emails []sentEmail
+}
+
+// Send реализует legal.Mailer: письма-подтверждения акцепта документов.
+func (f *fakeMailer) Send(_ context.Context, to, subject, html string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return context.DeadlineExceeded
+	}
+	f.emails = append(f.emails, sentEmail{to: to, subject: subject, html: html})
+	return nil
+}
+
+func (f *fakeMailer) sentEmails() []sentEmail {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]sentEmail{}, f.emails...)
 }
 
 func (f *fakeMailer) SendVerificationCode(_ context.Context, to, code string) error {

@@ -37,6 +37,10 @@ type Config struct {
 	// Общий секрет: вход без пользователей и ролей. Не задан — админка выключена.
 	AdminCRMSecret string // ADMIN_CRM_SECRET
 
+	// PublicSiteURL — адрес сайта для ссылок в письмах (подтверждение акцепта
+	// документов ведёт на /offer, /offer-owners, /privacy).
+	PublicSiteURL string // PUBLIC_SITE_URL
+
 	// Биллинг: реквизиты для ручного перевода. Показываются владельцу в
 	// кабинете; платёжной интеграции нет, деньги приходят на карту/счёт.
 	BillingCard       string // BILLING_CARD
@@ -90,6 +94,7 @@ func Load() (Config, error) {
 		YandexInfoURL:      envOr("YANDEX_INFO_URL", "https://login.yandex.ru/info"),
 
 		AdminCRMSecret: os.Getenv("ADMIN_CRM_SECRET"),
+		PublicSiteURL:  envOr("PUBLIC_SITE_URL", "https://coffeely.inceptech.ru"),
 
 		BillingCard:       os.Getenv("BILLING_CARD"),
 		BillingCardHolder: os.Getenv("BILLING_CARD_HOLDER"),
