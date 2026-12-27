@@ -64,9 +64,9 @@ var catalog = []Document{
 	{
 		Kind:        "privacy",
 		Title:       "Политика обработки персональных данных",
-		Version:     "1.2",
+		Version:     "2.0",
 		Revision:    revision(privacyMD),
-		PublishedAt: "2026-12-11",
+		PublishedAt: "2026-12-26",
 		AppliesTo:   []string{"client", "barista", "owner"},
 		ContentMD:   strings.TrimSpace(privacyMD) + "\n",
 	},
