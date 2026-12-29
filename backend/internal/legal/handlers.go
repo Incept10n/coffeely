@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Incept10n/coffeely/backend/internal/auth"
+	"github.com/Incept10n/coffeely/backend/internal/config"
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
 )
 
@@ -13,26 +14,51 @@ import (
 type Handlers struct {
 	store *Store
 	mail  Mailer // nil — почта не настроена (dev), письма-подтверждения не шлём
+	cfg   config.Config
 	log   *slog.Logger
 }
 
-func NewHandlers(store *Store, mail Mailer) *Handlers {
-	return &Handlers{store: store, mail: mail, log: slog.Default()}
+func NewHandlers(store *Store, mail Mailer, cfg config.Config) *Handlers {
+	return &Handlers{store: store, mail: mail, cfg: cfg, log: slog.Default()}
 }
 
 var errDocumentNotFound = httpx.NewError(404, "document_not_found", "документ не найден")
 
-// GET /legal/documents — список текущих редакций без текстов.
+// GET /legal/documents — список публичных редакций без текстов. Оферта для
+// владельцев в публичный список не входит: она доступна только в кабинете.
 func (h *Handlers) Documents(w http.ResponseWriter, r *http.Request) {
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"documents": All()})
+	docs := make([]Document, 0, len(All()))
+	for _, d := range All() {
+		if !OwnerOnly(d.Kind) {
+			docs = append(docs, d)
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"documents": docs})
 }
 
-// GET /legal/documents/{kind} — полный текст документа.
+// GET /legal/documents/{kind} — полный текст документа. Оферта для владельцев
+// отдаётся только аутентифицированному владельцу (после входа в кабинет).
 func (h *Handlers) Document(w http.ResponseWriter, r *http.Request) {
 	doc, ok := ByKind(r.PathValue("kind"))
 	if !ok {
 		httpx.WriteError(w, errDocumentNotFound)
 		return
+	}
+	if OwnerOnly(doc.Kind) {
+		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if token == "" {
+			httpx.WriteError(w, httpx.ErrUnauthorized)
+			return
+		}
+		claims, err := auth.ParseAccessToken(h.cfg, token)
+		if err != nil {
+			httpx.WriteError(w, httpx.ErrUnauthorized)
+			return
+		}
+		if claims.Role != "owner" {
+			httpx.WriteError(w, httpx.ErrForbidden)
+			return
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, doc)
 }

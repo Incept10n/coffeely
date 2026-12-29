@@ -15,14 +15,9 @@ func TestCreatePointWithAddonsE2E(t *testing.T) {
 	e.srv = httptest.NewServer(e.handler)
 	t.Cleanup(e.srv.Close)
 
-	status, resp := e.doJSON(t, "POST", "/owners/register", "",
-		map[string]string{"email": uniqueEmail(), "password": "supersecret1"})
-	if status != http.StatusCreated {
-		t.Fatalf("owners/register: %d: %v", status, resp)
-	}
-	ownerAccess, _ := tokensFrom(t, resp)
+	ownerAccess, _ := tokensFrom(t, ownerSession(t, e, ""))
 
-	status, resp = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
+	status, resp := e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
 		"title": "Точка с меню", "address": "ул. Меню 1",
 		"lat": 55.7558, "lng": 37.6173,
 		"work_start": "00:00", "work_end": "23:59",
@@ -84,15 +79,9 @@ func TestAddonsAndAcceptEtaE2E(t *testing.T) {
 
 	// Владелец и точка: часы работы почти круглосуточные, чтобы тест не зависел
 	// от времени прогона; перерыв 12:00–12:30 проверяем в юнит-тестах движка.
-	ownerEmail := uniqueEmail()
-	status, resp := e.doJSON(t, "POST", "/owners/register", "",
-		map[string]string{"email": ownerEmail, "password": "supersecret1"})
-	if status != http.StatusCreated {
-		t.Fatalf("owners/register: %d: %v", status, resp)
-	}
-	ownerAccess, _ := tokensFrom(t, resp)
+	ownerAccess, _ := tokensFrom(t, ownerSession(t, e, ""))
 
-	status, resp = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
+	status, resp := e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
 		"title": "Точка с добавками", "address": "ул. Сиропная 1",
 		"lat": 55.7558, "lng": 37.6173,
 		"work_start": "00:00", "work_end": "23:59",
@@ -120,12 +109,8 @@ func TestAddonsAndAcceptEtaE2E(t *testing.T) {
 		t.Fatalf("breaks не сохранились: %v", capacity)
 	}
 
-	// Точка создаётся на проверке: подтверждаем, иначе гости её не увидят.
-	if status, resp = doAdminRequest(t, e, "POST", "/internal/admin/points/"+pointID+"/verify",
-		map[string]any{"decision": "approve"}); status != http.StatusOK {
-		t.Fatalf("approve точки: %d: %v", status, resp)
-	}
-	// Второй гейт: без оплаты заказы не принимаются. Запускаем пробный месяц.
+	// Точка нового владельца создаётся сразу подтверждённой; без оплаты
+	// заказы не принимаются — запускаем пробный месяц.
 	if status, resp = e.doJSON(t, "POST", "/admin/points/"+pointID+"/trial", ownerAccess, nil); status != http.StatusOK {
 		t.Fatalf("trial точки: %d: %v", status, resp)
 	}

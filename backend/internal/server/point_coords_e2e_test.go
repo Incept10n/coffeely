@@ -1,9 +1,9 @@
 package server
 
-// E2E: координаты точки для карты (веха M10) вместе с модерацией адреса
-// (M12). Точку создаёт владелец в кабинете, но гости видят её только после
-// подтверждения во внутренней админке. Правка адреса/координат возвращает
-// точку на проверку.
+// E2E: координаты точки для карты (веха M10). Владелец проверен на этапе
+// подключения, поэтому точка создаётся сразу подтверждённой (без модерации
+// адреса), а гости видят её после активации первого месяца/оплаты. Правка
+// адреса/координат не снимает подтверждение.
 
 import (
 	"encoding/json"
@@ -62,16 +62,11 @@ func TestPointCoordsE2E(t *testing.T) {
 	e.srv = httptest.NewServer(e.handler)
 	t.Cleanup(e.srv.Close)
 
-	// Владелец на сайте.
-	status, resp := e.doJSON(t, "POST", "/owners/register", "",
-		map[string]string{"email": uniqueEmail(), "password": "supersecret1"})
-	if status != http.StatusCreated {
-		t.Fatalf("owners/register: %d: %v", status, resp)
-	}
-	ownerAccess, _ := tokensFrom(t, resp)
+	// Владелец уже проверен на этапе подключения.
+	_, ownerAccess := createOwner(t, e)
 
-	// Точка с координатами: создана, но пока не подтверждена.
-	status, resp = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
+	// Точка с координатами создаётся сразу подтверждённой.
+	status, resp := e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
 		"title": "Точка на карте", "address": "ул. Ленина, 1",
 		"lat": 55.7558, "lng": 37.6173,
 		"work_start": "08:00", "work_end": "20:00",
@@ -83,8 +78,8 @@ func TestPointCoordsE2E(t *testing.T) {
 	if pointID == "" {
 		t.Fatalf("нет id: %v", resp)
 	}
-	if resp["verification_status"] != "pending" {
-		t.Fatalf("новая точка должна быть pending: %v", resp["verification_status"])
+	if resp["verification_status"] != "approved" {
+		t.Fatalf("новая точка должна быть approved: %v", resp["verification_status"])
 	}
 	if lat, _ := resp["lat"].(float64); !near(lat, 55.7558) {
 		t.Fatalf("lat в ответе создания: %v", resp["lat"])
@@ -103,36 +98,26 @@ func TestPointCoordsE2E(t *testing.T) {
 		t.Fatalf("lat в кабинете: %v", owned["lat"])
 	}
 
-	// Гость НЕ видит точку до подтверждения.
+	// Гость НЕ видит точку до активации: гейт оплаты/триала остался.
 	client := registerClient(t, e)
 	status, resp = e.doJSON(t, "GET", "/points", client, nil)
 	if status != http.StatusOK {
 		t.Fatalf("points: %d: %v", status, resp)
 	}
 	if _, ok := findPoint(resp["points"], pointID); ok {
-		t.Fatal("pending-точка не должна быть видна гостю")
+		t.Fatal("неоплаченная точка не должна быть видна гостю")
 	}
 
-	// Заявка попала в очередь модерации.
+	// В очереди модерации заявки нет: точка не отправлялась на проверку.
 	status, resp = doAdminRequest(t, e, "GET", "/internal/admin/points/pending", nil)
 	if status != http.StatusOK {
 		t.Fatalf("pending points: %d: %v", status, resp)
 	}
-	queue, _ := resp["points"].([]any)
-	if len(queue) != 1 || queue[0].(map[string]any)["id"] != pointID {
-		t.Fatalf("очередь модерации: %v", resp)
-	}
-	if addr := queue[0].(map[string]any)["address"]; addr != "ул. Ленина, 1" {
-		t.Fatalf("адрес в заявке: %v", addr)
+	if queue, _ := resp["points"].([]any); len(queue) != 0 {
+		t.Fatalf("очередь модерации должна быть пуста: %v", resp)
 	}
 
-	// Подтверждаем — точка появляется у гостя с координатами. Второй гейт:
-	// без оплаты или триала точка всё равно скрыта, поэтому запускаем триал.
-	status, resp = doAdminRequest(t, e, "POST", "/internal/admin/points/"+pointID+"/verify",
-		map[string]any{"decision": "approve"})
-	if status != http.StatusOK {
-		t.Fatalf("approve: %d: %v", status, resp)
-	}
+	// Запускаем триал — точка появляется у гостя с координатами.
 	status, resp = e.doJSON(t, "POST", "/admin/points/"+pointID+"/trial", ownerAccess, nil)
 	if status != http.StatusOK {
 		t.Fatalf("trial: %d: %v", status, resp)
@@ -152,21 +137,23 @@ func TestPointCoordsE2E(t *testing.T) {
 		t.Fatalf("lng у гостя: %v", visible["lng"])
 	}
 
-	// Владелец двигает пин — точка снова на проверке и скрыта от гостя.
+	// Владелец двигает пин — подтверждение не снимается, точка не пропадает.
 	status, resp = e.doJSON(t, "PATCH", "/admin/points/"+pointID, ownerAccess,
 		map[string]any{"lat": 59.9343, "lng": 30.3351})
 	if status != http.StatusOK {
 		t.Fatalf("PATCH координат: %d: %v", status, resp)
 	}
-	if resp["verification_status"] != "pending" {
-		t.Fatalf("PATCH координат должен вернуть pending: %v", resp["verification_status"])
+	if resp["verification_status"] != "approved" {
+		t.Fatalf("PATCH координат не должен снимать approved: %v", resp["verification_status"])
 	}
 	status, resp = e.doJSON(t, "GET", "/points", client, nil)
 	if status != http.StatusOK {
 		t.Fatalf("points после PATCH: %d", status)
 	}
-	if _, ok := findPoint(resp["points"], pointID); ok {
-		t.Fatal("после правки пина точка не должна быть видна гостю")
+	if moved, ok := findPoint(resp["points"], pointID); !ok {
+		t.Fatal("после правки пина точка должна оставаться видна гостю")
+	} else if lat, _ := moved["lat"].(float64); !near(lat, 59.9343) {
+		t.Fatalf("новая широта у гостя: %v", moved["lat"])
 	}
 
 	// Без пина точку создать нельзя — нечего проверять.

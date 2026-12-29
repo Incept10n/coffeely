@@ -43,7 +43,7 @@ func TestRenderAcceptanceEmail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject, body, err := renderAcceptanceEmail(payload, "https://coffeely.inceptech.ru/")
+	subject, body, err := renderAcceptanceEmail(payload, "https://coffeely.inceptech.ru/", "https://owner.coffeely.inceptech.ru")
 	if err != nil {
 		t.Fatal(err)
 	}

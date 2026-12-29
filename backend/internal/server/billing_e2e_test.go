@@ -17,14 +17,9 @@ func TestBillingGatesE2E(t *testing.T) {
 	t.Cleanup(e.srv.Close)
 	ctx := context.Background()
 
-	status, resp := e.doJSON(t, "POST", "/owners/register", "",
-		map[string]string{"email": uniqueEmail(), "password": "supersecret1"})
-	if status != http.StatusCreated {
-		t.Fatalf("owners/register: %d: %v", status, resp)
-	}
-	ownerAccess, _ := tokensFrom(t, resp)
+	ownerAccess, _ := tokensFrom(t, ownerSession(t, e, ""))
 
-	status, resp = e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
+	status, resp := e.doJSON(t, "POST", "/admin/points", ownerAccess, map[string]any{
 		"title": "Оплачиваемая точка", "address": "ул. Платная, 1",
 		"lat": 55.7558, "lng": 37.6173,
 		"work_start": "00:00", "work_end": "23:59",
@@ -50,11 +45,8 @@ func TestBillingGatesE2E(t *testing.T) {
 	}
 	menuID, _ := menuAny[0].(map[string]any)["id"].(string)
 
-	// Модерация: адрес подтверждён, но оплаты ещё нет — точка скрыта.
-	if status, resp = doAdminRequest(t, e, "POST", "/internal/admin/points/"+pointID+"/verify",
-		map[string]any{"decision": "approve"}); status != http.StatusOK {
-		t.Fatalf("approve: %d: %v", status, resp)
-	}
+	// Точка создаётся сразу подтверждённой (владелец проверен по заявке), но
+	// оплаты ещё нет — точка скрыта.
 	guest := registerClient(t, e)
 	status, resp = e.doJSON(t, "GET", "/points", guest, nil)
 	if status != http.StatusOK {

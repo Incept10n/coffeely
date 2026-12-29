@@ -133,24 +133,6 @@ func (h *Handlers) Login(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, authResponse{User: user, Tokens: pair})
 }
 
-// POST /owners/register — регистрация владельца кофейни на сайте (кабинет).
-func (h *Handlers) OwnersRegister(w http.ResponseWriter, r *http.Request) {
-	req, err := httpx.ReadJSON[registerRequest](r)
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	out, err := h.svc.RegisterOwner(r.Context(), req.Email, req.Password)
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusCreated, registerResponse{
-		User:   out.User,
-		Tokens: out.Tokens,
-	})
-}
-
 // POST /owners/login — вход владельца в кабинет на сайте.
 func (h *Handlers) OwnersLogin(w http.ResponseWriter, r *http.Request) {
 	req, err := httpx.ReadJSON[loginRequest](r)

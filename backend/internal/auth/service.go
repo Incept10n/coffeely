@@ -46,15 +46,10 @@ type RegisterOutcome struct {
 
 // Register создаёт клиента (role=client). При настроенной почте аккаунт
 // неактивен до ввода кода из письма: /auth/verify-email выдаёт токены.
-// Владелец регистрируется на сайте (RegisterOwner).
+// Владельцы публично не регистрируются: аккаунт создаёт суперадмин по заявке
+// и приглашению (пакет internal/owners).
 func (s *Service) Register(ctx context.Context, email, password string) (RegisterOutcome, error) {
 	return s.registerAs(ctx, email, password, "client")
-}
-
-// RegisterOwner — регистрация владельца кофейни на сайте (личный кабинет).
-// Email владельца считается подтверждённым: кабинет не должен зависеть от почты.
-func (s *Service) RegisterOwner(ctx context.Context, email, password string) (RegisterOutcome, error) {
-	return s.registerAs(ctx, email, password, "owner")
 }
 
 func (s *Service) registerAs(ctx context.Context, email, password, role string) (RegisterOutcome, error) {
@@ -346,6 +341,12 @@ var (
 	errYandexOwner   = httpx.NewError(409, "yandex_owner", "аккаунт владельца не связывается через Yandex ID")
 	errYandexBarista = httpx.NewError(409, "yandex_barista", "вход через Яндекс — только для клиентов; бариста входит по email и паролю")
 )
+
+// IssuePairForUser — выдать access + refresh уже проверенному пользователю
+// (используется после активации приглашения владельца).
+func (s *Service) IssuePairForUser(ctx context.Context, user User) (TokenPair, error) {
+	return s.issuePair(ctx, user)
+}
 
 // issuePair — access + свежий refresh в БД.
 func (s *Service) issuePair(ctx context.Context, user User) (TokenPair, error) {

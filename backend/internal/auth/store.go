@@ -39,7 +39,7 @@ var (
 	// показать вход с этим текстом, а не бесконечно повторять запросы.
 	ErrSessionExpired = httpx.NewError(401, "session_expired", "вы давно не заходили — войдите снова")
 	// Роль owner существует только на сайте: приложение клиентское.
-	ErrOwnerSiteOnly = httpx.NewError(403, "owner_site_only", "вход владельцев — на сайте coffeely.inceptech.ru/owner")
+	ErrOwnerSiteOnly = httpx.NewError(403, "owner_site_only", "вход владельцев — в кабинете owner.coffeely.inceptech.ru")
 	ErrNotOwner      = httpx.NewError(403, "not_owner", "кабинет доступен только владельцам")
 
 	// Подтверждение email после регистрации в приложении.

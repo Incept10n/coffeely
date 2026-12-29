@@ -12,6 +12,24 @@ const CONTACT = "coffeely@inceptech.ru";
 // API живёт на том же домене под префиксом /api (nginx срезает префикс).
 const API = "/api";
 
+// Кабинет владельца живёт на отдельном поддомене. На основном домене
+// старые ссылки /owner* и /offer-owners редиректят туда; локально (localhost)
+// пути работают как раньше, чтобы можно было разрабатывать без DNS.
+const OWNER_ORIGIN = "https://owner.coffeely.inceptech.ru";
+const PUBLIC_ORIGIN = "https://coffeely.inceptech.ru";
+const ON_OWNER_HOST = window.location.hostname.startsWith("owner.");
+const ON_PUBLIC_PROD =
+  window.location.hostname === "coffeely.inceptech.ru" ||
+  window.location.hostname === "www.coffeely.inceptech.ru";
+
+function ownerHref(path: string): string {
+  return ON_PUBLIC_PROD ? OWNER_ORIGIN + path : path;
+}
+
+function publicHref(path: string): string {
+  return ON_OWNER_HOST ? PUBLIC_ORIGIN + path : path;
+}
+
 type Tokens = { access: string; refresh: string };
 type User = { id: string; email: string; role: string };
 
@@ -129,18 +147,46 @@ function authResponse(tokens: { access_token: string; refresh_token: string }): 
   return { access: tokens.access_token, refresh: tokens.refresh_token };
 }
 
-// Роутинг лендинга: / — витрина, /owner/register — регистрация владельца,
-// /owner — личный кабинет (тарифы, точки, бариста), /admin — внутренняя
-// админка создателей (сводная аналитика, вход по ADMIN_CRM_SECRET).
+// Роутинг: / — витрина (на owner-поддомене — кабинет), /apply — заявка на
+// подключение кофейни, /invite — активация приглашения владельца,
+// /owner* — личный кабинет на поддомене (на основном домене — редирект),
+// /admin — внутренняя админка создателей (вход по ADMIN_CRM_SECRET).
 // SPA-fallback отдаёт index.html на любой путь (nginx try_files).
 export default function App() {
   const path = window.location.pathname;
+
   if (path.startsWith("/admin")) return <AdminPanel />;
-  if (path.startsWith("/owner/register")) return <OwnerRegister />;
+  if (path.startsWith("/apply")) return <OwnerApplication />;
+  if (path.startsWith("/invite")) {
+    // Приглашение всегда открывается на поддомене кабинета: токены сессии
+    // должны оказаться в localStorage именно этого origin.
+    if (ON_PUBLIC_PROD) {
+      window.location.replace(OWNER_ORIGIN + path + window.location.search);
+      return null;
+    }
+    return <OwnerInvite />;
+  }
+
+  // Публичной регистрации владельца больше нет: старая ссылка ведёт на форму заявки.
+  if (path.startsWith("/owner/register")) {
+    window.location.replace(publicHref("/apply"));
+    return null;
+  }
+
+  // На основном домене кабинет и оферта владельцев не живут — уводим на поддомен.
+  if (ON_PUBLIC_PROD && (path === "/owner" || path.startsWith("/owner/") || path === "/offer-owners")) {
+    window.location.replace(OWNER_ORIGIN + path + window.location.search);
+    return null;
+  }
+
   if (path.startsWith("/owner/billing")) return <OwnerBilling />;
   if (path.startsWith("/owner/analytics")) return <OwnerAnalytics />;
   if (path.startsWith("/owner")) return <OwnerCabinet />;
-  if (path.startsWith("/offer-owners")) return <LegalPage kind="offer-owners" fallbackTitle="Публичная оферта для владельцев" />;
+  if (path === "/offer-owners") {
+    return <LegalPage kind="offer-owners" fallbackTitle="Оферта для владельцев (договор)" auth />;
+  }
+  // На поддомене владельца корень — это кабинет, а не витрина.
+  if (ON_OWNER_HOST && (path === "/" || path === "")) return <OwnerCabinet />;
   // Архива редакций нет: в оферте остаётся только дата вступления в силу и
   // перечень изменений (Приложение № 2). Старые ссылки ведут на действующую
   // редакцию, чтобы /offer/archive не показывал её под видом архива.
@@ -246,7 +292,8 @@ function Landing() {
           <nav className="top__nav">
             <a href="/#how">Как это работает</a>
             <a href="/#shops">Для кофеен</a>
-            <a href="/owner">Кабинет владельца</a>
+            <a href="/apply">Оставить заявку</a>
+            <a href={ownerHref("/owner")}>Вход для владельцев</a>
             <a className="top__cta" href="/#download">
               Скачать
             </a>
@@ -272,8 +319,8 @@ function Landing() {
                   Скачать приложение
                   <span className="button__hint">APK · Android 8.0+</span>
                 </a>
-                <a className="button button--ghost" href="/owner">
-                  Создать или войти в кабинет бесплатно
+                <a className="button button--ghost" href="/apply">
+                  Оставить заявку для кофейни
                 </a>
               </div>
               <p className="fineprint">
@@ -359,13 +406,12 @@ function Landing() {
             <div>
               <p className="pitch__price">Личный кабинет для владельцев</p>
               <p className="pitch__note">
-                Со всеми предложениями и условиями подключения можно
-                ознакомиться в личном кабинете — создайте его бесплатно прямо
-                на сайте.
+                Подключение — по заявке: оставьте данные кофейни, мы проверим
+                их, позвоним, заключим договор и откроем личный кабинет.
               </p>
             </div>
-            <a className="button button--light" href="/owner">
-              Создать или войти в кабинет бесплатно
+            <a className="button button--light" href="/apply">
+              Оставить заявку
             </a>
           </div>
         </section>
@@ -423,15 +469,25 @@ type LegalDoc = {
   content_md: string;
 };
 
-function LegalPage({ kind, fallbackTitle }: { kind: string; fallbackTitle: string }) {
+function LegalPage({
+  kind,
+  fallbackTitle,
+  auth = false,
+}: {
+  kind: string;
+  fallbackTitle: string;
+  auth?: boolean;
+}) {
   const [doc, setDoc] = useState<LegalDoc | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    void api<LegalDoc>(`/legal/documents/${kind}`)
+    // Оферта для владельцев доступна только владельцу после входа в кабинет.
+    const token = auth ? loadTokens()?.access : null;
+    void api<LegalDoc>(`/legal/documents/${kind}`, token ? { token } : {})
       .then(setDoc)
       .catch((err) => setError(err instanceof Error ? err.message : "не удалось загрузить документ"));
-  }, [kind]);
+  }, [kind, auth]);
 
   return (
     <OwnerShell
@@ -445,8 +501,7 @@ function LegalPage({ kind, fallbackTitle }: { kind: string; fallbackTitle: strin
         </article>
       )}
       <p className="owner__hint">
-        Другие документы: <a href="/offer">оферта для клиентов</a> ·{" "}
-        <a href="/offer-owners">оферта для владельцев</a> ·{" "}
+        Другие документы: <a href={publicHref("/offer")}>оферта для клиентов</a> ·{" "}
         <a href="/privacy">политика обработки данных</a>
       </p>
     </OwnerShell>
@@ -456,7 +511,7 @@ function LegalPage({ kind, fallbackTitle }: { kind: string; fallbackTitle: strin
 function LegalLinks() {
   return (
     <span className="foot__muted foot__legal">
-      <a href="/offer">Оферта для клиентов</a> · <a href="/offer-owners">Для владельцев</a> ·{" "}
+      <a href={publicHref("/offer")}>Оферта для клиентов</a> ·{" "}
       <a href="/privacy">Политика ПД</a>
     </span>
   );
@@ -593,99 +648,174 @@ function inlineFormat(text: string): ReactNode[] {
   });
 }
 
-/* --------------------- Регистрация владельца ---------------------------- */
+/* --------------------- Заявка на подключение кофейни -------------------- */
 
-function OwnerRegister() {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [agreedOffer, setAgreedOffer] = useState(false);
-  const [agreedPrivacy, setAgreedPrivacy] = useState(false);
+// Публичная форма «Оставить заявку»: аккаунт не создаётся, пароля нет.
+// Мы проверяем данные, звоним, заключаем договор и только потом отправляем
+// приглашение в кабинет.
+function OwnerApplication() {
+  const [form, setForm] = useState({
+    brandName: "",
+    city: "",
+    address: "",
+    contactName: "",
+    phone: "",
+    email: "",
+    legalStatus: "ip",
+    inn: "",
+  });
+  const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
 
-  useEffect(() => {
-    if (loadTokens()) window.location.replace("/owner");
-  }, []);
+  function set(key: keyof typeof form, value: string) {
+    setForm((f) => ({ ...f, [key]: value }));
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!agreedOffer || !agreedPrivacy) {
-      setError("Примите оферту и дайте согласие на обработку персональных данных.");
+    if (!consent) {
+      setError("Нужно согласие на обработку персональных данных.");
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      const data = await api<{ tokens: { access_token: string; refresh_token: string } }>(
-        "/owners/register",
-        { body: { email: email.trim(), password } },
-      );
-      const fresh = authResponse(data.tokens);
-      saveTokens(fresh);
-      // Отдельные галочки проставлены — фиксируем акцепт явным списком
-      // документов, а не «всё, что есть у роли».
-      try {
-        const docs = await api<{ documents: { kind: string; version: string }[] }>("/legal/documents");
-        const accepted = docs.documents
-          .filter((d) => d.kind === "offer-owners" || d.kind === "privacy")
-          .map((d) => ({ kind: d.kind, version: d.version }));
-        await api("/legal/acceptance", {
-          body: { documents: accepted },
-          token: fresh.access,
-        });
-      } catch {
-        // Не блокируем вход: блокирующий экран акцепта покажется в кабинете.
-      }
-      window.location.href = "/owner";
+      await api("/owner-applications", {
+        body: {
+          brand_name: form.brandName.trim(),
+          city: form.city.trim(),
+          address: form.address.trim(),
+          contact_name: form.contactName.trim(),
+          phone: form.phone.trim(),
+          email: form.email.trim(),
+          legal_status: form.legalStatus,
+          inn: form.inn.trim(),
+          consent,
+        },
+      });
+      setDone(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "ошибка сети");
+    } finally {
       setBusy(false);
     }
   }
 
+  if (done) {
+    return (
+      <OwnerShell
+        title="Заявка отправлена"
+        subtitle="Спасибо! Мы проверим данные кофейни, позвоним на указанный телефон и расскажем, как заключить договор."
+      >
+        <section className="owner__block">
+          <p className="owner__hint">
+            Если нужно что-то уточнить или добавить — напишите на{" "}
+            <a href={`mailto:${CONTACT}`}>{CONTACT}</a>.
+          </p>
+          <a className="button button--ghost" href={publicHref("/")}>
+            ← На главную
+          </a>
+        </section>
+      </OwnerShell>
+    );
+  }
+
   return (
-    <OwnerShell title="Личный кабинет владельца" subtitle="Бесплатно, без карты. В кабинете — предложения, ваши точки и рабочие аккаунты бариста.">
+    <OwnerShell
+      title="Подключение кофейни"
+      subtitle="Оставьте заявку — проверим данные, позвоним на официальный номер кофейни и откроем кабинет после заключения договора."
+    >
       <form className="owner__form" onSubmit={submit}>
-        <label className="field">
-          <span>Email</span>
-          <input
-            type="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="owner@кофейня.ру"
-          />
-        </label>
-        <label className="field">
-          <span>Пароль (минимум 8 символов)</span>
-          <input
-            type="password"
-            required
-            minLength={8}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </label>
+        <div className="owner__grid">
+          <label className="field">
+            <span>Название кофейни</span>
+            <input
+              required
+              value={form.brandName}
+              onChange={(e) => set("brandName", e.target.value)}
+              placeholder="Кофейня у дома"
+            />
+          </label>
+          <label className="field">
+            <span>Город</span>
+            <input
+              required
+              value={form.city}
+              onChange={(e) => set("city", e.target.value)}
+              placeholder="Москва"
+            />
+          </label>
+          <label className="field" style={{ gridColumn: "1 / -1" }}>
+            <span>Адрес кофейни</span>
+            <input
+              required
+              value={form.address}
+              onChange={(e) => set("address", e.target.value)}
+              placeholder="ул. Ленина, 1"
+            />
+          </label>
+          <label className="field">
+            <span>ФИО контактного лица</span>
+            <input
+              required
+              value={form.contactName}
+              onChange={(e) => set("contactName", e.target.value)}
+              placeholder="Иванов Иван Иванович"
+            />
+          </label>
+          <label className="field">
+            <span>Телефон</span>
+            <input
+              required
+              type="tel"
+              value={form.phone}
+              onChange={(e) => set("phone", e.target.value)}
+              placeholder="+7 999 123-45-67"
+            />
+          </label>
+          <label className="field">
+            <span>Email</span>
+            <input
+              required
+              type="email"
+              value={form.email}
+              onChange={(e) => set("email", e.target.value)}
+              placeholder="owner@кофейня.ру"
+            />
+          </label>
+          <label className="field">
+            <span>Статус</span>
+            <select
+              required
+              value={form.legalStatus}
+              onChange={(e) => set("legalStatus", e.target.value)}
+            >
+              <option value="ip">ИП</option>
+              <option value="ooo">ООО</option>
+              <option value="self_employed">Самозанятый</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>ИНН</span>
+            <input
+              required
+              inputMode="numeric"
+              pattern="[0-9]{10,12}"
+              title="10 цифр для ООО, 12 цифр для ИП или самозанятого"
+              value={form.inn}
+              onChange={(e) => set("inn", e.target.value)}
+              placeholder="123456789012"
+            />
+          </label>
+        </div>
         {error && <p className="owner__error">{error}</p>}
         <label className="field field--check">
           <input
             type="checkbox"
-            checked={agreedOffer}
-            onChange={(e) => setAgreedOffer(e.target.checked)}
-            required
-          />
-          <span>
-            Принимаю{" "}
-            <a href="/offer-owners" target="_blank" rel="noreferrer">
-              публичную оферту для владельцев
-            </a>
-          </span>
-        </label>
-        <label className="field field--check">
-          <input
-            type="checkbox"
-            checked={agreedPrivacy}
-            onChange={(e) => setAgreedPrivacy(e.target.checked)}
+            checked={consent}
+            onChange={(e) => setConsent(e.target.checked)}
             required
           />
           <span>
@@ -695,16 +825,124 @@ function OwnerRegister() {
             </a>
           </span>
         </label>
-        <button className="button button--wide" disabled={busy || !agreedOffer || !agreedPrivacy}>
-          {busy ? "Создаём…" : "Создать кабинет"}
+        <button className="button button--wide" disabled={busy || !consent}>
+          {busy ? "Отправляем…" : "Отправить заявку"}
         </button>
       </form>
       <p className="owner__hint">
-        Уже есть кабинет?{" "}
-        <a href="/owner" className="owner__link">
-          Войти
+        Уже подключены?{" "}
+        <a href={ownerHref("/owner")} className="owner__link">
+          Войти в кабинет
         </a>
       </p>
+    </OwnerShell>
+  );
+}
+
+/* --------------------- Активация приглашения владельца ------------------- */
+
+// Одноразовая ссылка из письма: владелец сам задаёт пароль и попадает в кабинет.
+function OwnerInvite() {
+  const token = new URLSearchParams(window.location.search).get("token")?.trim() ?? "";
+  const [loading, setLoading] = useState(true);
+  const [email, setEmail] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [password, setPassword] = useState("");
+  const [repeat, setRepeat] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!token) {
+      setError("В ссылке нет токена приглашения. Запросите новое приглашение у администратора.");
+      setLoading(false);
+      return;
+    }
+    void api<{ email: string; expires_at: string }>(`/owners/invite/${encodeURIComponent(token)}`)
+      .then((info) => {
+        setEmail(info.email);
+        setLoading(false);
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : "приглашение недействительно");
+        setLoading(false);
+      });
+  }, [token]);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (password.length < 8) {
+      setSubmitError("Пароль — минимум 8 символов.");
+      return;
+    }
+    if (password !== repeat) {
+      setSubmitError("Пароли не совпадают.");
+      return;
+    }
+    setBusy(true);
+    setSubmitError(null);
+    try {
+      const data = await api<{ tokens: { access_token: string; refresh_token: string } }>(
+        "/owners/invite/accept",
+        { body: { token, password } },
+      );
+      saveTokens(authResponse(data.tokens));
+      window.location.href = "/owner";
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "не удалось сохранить пароль");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <OwnerShell
+      title="Активация кабинета"
+      subtitle="Задайте пароль для входа в кабинет владельца кофейни."
+    >
+      {loading && <p className="owner__hint">Проверяем приглашение…</p>}
+      {error && (
+        <section className="owner__block">
+          <p className="owner__error">{error}</p>
+          <p className="owner__hint">
+            Нужна помощь? Напишите на <a href={`mailto:${CONTACT}`}>{CONTACT}</a>.
+          </p>
+        </section>
+      )}
+      {!loading && !error && (
+        <form className="owner__form" onSubmit={submit}>
+          {email && (
+            <p className="owner__hint">
+              Кабинет для <strong>{email}</strong>
+            </p>
+          )}
+          <label className="field">
+            <span>Пароль (минимум 8 символов)</span>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="new-password"
+            />
+          </label>
+          <label className="field">
+            <span>Повторите пароль</span>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={repeat}
+              onChange={(e) => setRepeat(e.target.value)}
+              autoComplete="new-password"
+            />
+          </label>
+          {submitError && <p className="owner__error">{submitError}</p>}
+          <button className="button button--wide" disabled={busy}>
+            {busy ? "Сохраняем…" : "Сохранить пароль и войти"}
+          </button>
+        </form>
+      )}
     </OwnerShell>
   );
 }
@@ -809,7 +1047,7 @@ function legalConsentText(kind: string): string {
   if (kind === "privacy") {
     return "Даю согласие на обработку персональных данных в соответствии с Политикой обработки персональных данных";
   }
-  if (kind === "offer-owners") return "Принимаю публичную оферту для владельцев";
+  if (kind === "offer-owners") return "Принимаю оферту для владельцев (договор)";
   if (kind === "offer-guests") return "Принимаю публичную оферту для клиентов";
   return "Принимаю документ";
 }
@@ -1065,7 +1303,7 @@ function OwnerBilling() {
     // явно подтверждает достоверность данных и принятие оферты для кофеен.
     if (!window.confirm(
       "Вы подтверждаете, что указали реальные данные перевода, и принимаете " +
-      "публичную оферту для владельцев (/offer-owners)?",
+      "оферту для владельцев (договор)?",
     )) {
       return;
     }
@@ -1421,7 +1659,7 @@ function OwnerCabinet() {
       title={brand || "Личный кабинет"}
       subtitle={
         points.length === 0
-          ? "Создайте первую точку — после проверки адреса (обычно 1–2 дня) останется включить первый месяц, и точка появится у гостей."
+          ? "Создайте первую точку и включите первый месяц — точка появится у гостей."
           : `${brand ? `${brand} · ` : ""}Точек: ${points.length} · бариста: ${baristas.length}`
       }
       onLogout={() => {
@@ -1642,7 +1880,7 @@ function OwnerLogin({ onDone, notice }: { onDone: () => void | Promise<void>; no
   }
 
   return (
-    <OwnerShell title="Вход в кабинет" subtitle="Для владельцев кофейен. Регистрация — бесплатна.">
+    <OwnerShell title="Вход в кабинет" subtitle="Для владельцев кофеен. Доступ открывается по заявке после проверки данных и заключения договора.">
       {notice && <p className="owner__notice">{notice}</p>}
       <form className="owner__form" onSubmit={submit}>
         <label className="field">
@@ -1659,9 +1897,9 @@ function OwnerLogin({ onDone, notice }: { onDone: () => void | Promise<void>; no
         </button>
       </form>
       <p className="owner__hint">
-        Нет кабинета?{" "}
-        <a href="/owner/register" className="owner__link">
-          Создать бесплатно
+        Ещё не подключены?{" "}
+        <a href={publicHref("/apply")} className="owner__link">
+          Оставить заявку на подключение
         </a>
       </p>
     </OwnerShell>
@@ -1758,12 +1996,12 @@ function AddPointForm({
     setError(null);
 
     if (!form.address.trim()) {
-      setError("Укажите адрес точки — по нему мы проверяем кофейню");
+      setError("Укажите адрес точки");
       setBusy(false);
       return;
     }
     if (form.lat == null || form.lng == null) {
-      setError("Поставьте пин на карте — без координат заявку не проверить");
+      setError("Поставьте пин на карте — без координат точка не появится на карте у гостей");
       setBusy(false);
       return;
     }
@@ -1830,7 +2068,7 @@ function AddPointForm({
         menu: [emptyMenuRow()],
       }));
       setOpen(false);
-      await onCreated("Точка создана и отправлена на проверку (обычно 1–2 дня). После подтверждения адреса включите первый месяц — и точка появится у гостей.");
+      await onCreated("Точка создана. Включите первый месяц — и точка появится у гостей.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "ошибка сети");
     } finally {
@@ -1844,9 +2082,8 @@ function AddPointForm({
         <div>
           <p className="owner__add-point-title">Новая точка</p>
           <p className="owner__add-point-note">
-            Название, адрес и пин на карте, часы работы и меню. После проверки
-            адреса (обычно 1–2 дня) включите первый месяц — точка появится в
-            приложении.
+            Название, адрес и пин на карте, часы работы и меню. Включите первый
+            месяц — точка появится в приложении.
           </p>
         </div>
         <button type="button" className="button button--accent" onClick={() => setOpen(true)}>
@@ -1913,9 +2150,8 @@ function AddPointForm({
         <div className="owner__map-picker">
           <p className="owner__menu-editor-title">Где точка на карте</p>
           <p className="owner__hint owner__hint--tight">
-            Найдите адрес на карте и поставьте пин — без него заявку нельзя
-            проверить. Если изменить адрес или пин у подтверждённой точки, она
-            снова уйдёт на проверку и временно исчезнет из приложения.
+            Найдите адрес на карте и поставьте пин — по нему точка показывается
+            гостям на карте. Пин можно изменить в любой момент.
           </p>
           <PointsMap
             mode="picker"
@@ -1926,7 +2162,7 @@ function AddPointForm({
           <p className="owner__hint owner__hint--tight">
             {form.lat != null && form.lng != null
               ? `Координаты: ${form.lat.toFixed(6)}, ${form.lng.toFixed(6)}`
-              : "Пин не поставлен — без него точку не проверить."}
+              : "Пин не поставлен — без него точка не появится на карте."}
           </p>
         </div>
 
@@ -2322,7 +2558,7 @@ function EditPointForm({ point, onSaved }: { point: Point; onSaved: (msg?: strin
         },
       });
       if (updated.verification_status === "pending") {
-        await onSaved("Изменения сохранены — точка на проверке. Появится в приложении после подтверждения адреса.");
+        await onSaved("Изменения сохранены — точка на проверке. Появится в приложении после подтверждения.");
       } else {
         await onSaved("Точка обновлена.");
       }
@@ -3315,7 +3551,7 @@ function OwnerShell({
     <>
       <header className="top">
         <div className="top__inner">
-          <a className="logo" href="/" aria-label="coffeely">
+          <a className="logo" href={publicHref("/")} aria-label="coffeely">
             <span className="logo__mark" aria-hidden="true" />
             coffeely
           </a>
@@ -3325,7 +3561,7 @@ function OwnerShell({
                 Выйти
               </button>
             ) : (
-              <a className="top__cta" href="/">
+              <a className="top__cta" href={publicHref("/")}>
                 На витрину
               </a>
             )}

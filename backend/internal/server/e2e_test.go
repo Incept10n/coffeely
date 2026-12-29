@@ -23,6 +23,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/lib/pq"
 
+	"github.com/Incept10n/coffeely/backend/internal/auth"
 	"github.com/Incept10n/coffeely/backend/internal/config"
 )
 
@@ -158,6 +159,8 @@ func newTestEnv(t *testing.T) *testEnv {
 		YandexTokenURL:     mock.URL + "/token",
 		YandexInfoURL:      mock.URL + "/info",
 		AdminCRMSecret:     "test-admin-secret",
+		OwnerSiteURL:       "https://owner.test.invalid",
+		OwnerInviteTTL:     72 * time.Hour,
 	}
 
 	return &testEnv{
@@ -211,6 +214,42 @@ func tokensFrom(t *testing.T, resp map[string]any) (access, refresh string) {
 
 func uniqueEmail() string {
 	return fmt.Sprintf("user-%d@test.coffeely", time.Now().UnixNano())
+}
+
+// ownerSession — готовый активный владелец для тестов, которым нужен кабинет:
+// создаёт пользователя в обход приглашения (пароль + подтверждённый email) и
+// возвращает ответ /owners/login (user + tokens). Сам онбординг по заявке и
+// приглашению проверяется отдельно в onboarding_e2e_test.go.
+func ownerSession(t *testing.T, e *testEnv, email string) map[string]any {
+	t.Helper()
+	if email == "" {
+		email = uniqueEmail()
+	}
+	hash, err := auth.HashPassword("supersecret1")
+	if err != nil {
+		t.Fatalf("hash owner password: %v", err)
+	}
+	if _, err := e.pool.Exec(context.Background(), `
+		INSERT INTO users (email, role, password_hash, email_verified_at)
+		VALUES ($1, 'owner', $2, now())`, email, hash); err != nil {
+		t.Fatalf("insert owner: %v", err)
+	}
+	status, resp := e.doJSON(t, "POST", "/owners/login", "", map[string]string{
+		"email": email, "password": "supersecret1",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("owners/login: %d: %v", status, resp)
+	}
+	return resp
+}
+
+// createOwner — ownerSession с новым email; возвращает email и access-токен.
+func createOwner(t *testing.T, e *testEnv) (email, access string) {
+	t.Helper()
+	email = uniqueEmail()
+	resp := ownerSession(t, e, email)
+	access, _ = tokensFrom(t, resp)
+	return email, access
 }
 
 // Тест: регистрация → вход → me → refresh с ротацией → реакция на re-use.
@@ -495,8 +534,8 @@ func TestBaristaFlagE2E(t *testing.T) {
 	}
 }
 
-// Тест: кабинет владельца на сайте. Владелец регистрируется через
-// /owners/register; вход в приложение ему запрещён (роль owner живёт только
+// Тест: кабинет владельца на сайте. Владелец создан суперадмином (здесь —
+// сразу активный); вход в приложение ему запрещён (роль owner живёт только
 // на сайте); в кабинете создаёт точку с меню и рабочего баристу, который
 // затем входит в приложение и видит очередь.
 func TestOwnerAdminE2E(t *testing.T) {
@@ -504,19 +543,16 @@ func TestOwnerAdminE2E(t *testing.T) {
 	e.srv = httptest.NewServer(e.handler)
 	t.Cleanup(e.srv.Close)
 
-	// владелец регистрируется на сайте
+	// владелец уже создан по заявке
 	email := uniqueEmail()
-	status, resp := e.doJSON(t, "POST", "/owners/register", "", map[string]string{"email": email, "password": "supersecret1"})
-	if status != http.StatusCreated {
-		t.Fatalf("owners/register: статус %d: %v", status, resp)
-	}
+	resp := ownerSession(t, e, email)
 	if role, _ := resp["user"].(map[string]any)["role"].(string); role != "owner" {
-		t.Fatalf("owners/register: роль %v", resp["user"])
+		t.Fatalf("owners/login: роль %v", resp["user"])
 	}
 	ownerAccess, _ := tokensFrom(t, resp)
 
 	// вход владельца в приложение запрещён
-	status, _ = e.doJSON(t, "POST", "/auth/login", "", map[string]string{"email": email, "password": "supersecret1"})
+	status, _ := e.doJSON(t, "POST", "/auth/login", "", map[string]string{"email": email, "password": "supersecret1"})
 	if status != http.StatusForbidden {
 		t.Fatalf("auth/login владельцем: ждём 403, получили %d", status)
 	}
@@ -689,9 +725,7 @@ func TestOwnerAdminE2E(t *testing.T) {
 	}
 
 	// другой владелец не может привязать баристу к чужой точке
-	email2 := uniqueEmail()
-	_, resp = e.doJSON(t, "POST", "/owners/register", "", map[string]string{"email": email2, "password": "supersecret3"})
-	owner2, _ := tokensFrom(t, resp)
+	_, owner2 := createOwner(t, e)
 	status, _ = e.doJSON(t, "POST", "/admin/baristas", owner2, map[string]string{"email": uniqueEmail(), "password": "supersecret4", "point_id": pointID})
 	if status != http.StatusForbidden {
 		t.Fatalf("чужая точка: ждём 403, получили %d", status)

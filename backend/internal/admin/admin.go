@@ -119,10 +119,10 @@ type Store struct {
 
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
-// CreatePoint — точка + меню одной транзакцией. Точка создаётся в статусе
-// pending: адрес и пин проверит модератор во внутренней админке. Появление у
-// гостей — только после подтверждения адреса и активации первого месяца или
-// оплаты (гейт billing.ServeCond).
+// CreatePoint — точка + меню одной транзакцией. Владелец уже проверен по
+// заявке и договору (аккаунт создан суперадмином), поэтому модерация адреса
+// не нужна: точка сразу approved. Появление у гостей — только после активации
+// первого месяца или оплаты (гейт billing.ServeCond).
 func (s *Store) CreatePoint(ctx context.Context, ownerID, title, address string, lat, lng *float64, capacity json.RawMessage, menu []MenuItem) (Point, error) {
 	var p Point
 	tx, err := s.pool.Begin(ctx)
@@ -132,8 +132,9 @@ func (s *Store) CreatePoint(ctx context.Context, ownerID, title, address string,
 	defer tx.Rollback(ctx)
 
 	err = tx.QueryRow(ctx, `
-		INSERT INTO points (title, address, lat, lng, capacity_config, owner_id)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO points (title, address, lat, lng, capacity_config, owner_id,
+		                    verification_status, verification_reviewed_at)
+		VALUES ($1, $2, $3, $4, $5, $6, 'approved', now())
 		RETURNING id, title, COALESCE(address, ''), lat, lng, capacity_config, is_active,
 		          verification_status, verification_note, verification_requested_at::text,
 		          payment_code, '', '', '', false`,
@@ -219,8 +220,8 @@ type PointPatch struct {
 
 // UpdatePoint — меняет название, адрес, активность и параметры ёмкости точки.
 // Неизвестные ключи capacity_config сохраняются: конфиг правится поверх.
-// Правка адреса или координат возвращает точку на проверку: подтверждённая
-// точка не должна оставаться видимой, если её адрес подменили.
+// Правка адреса или координат не возвращает точку на модерацию: владелец
+// проверен на этапе подключения, а точка создаётся сразу подтверждённой.
 func (s *Store) UpdatePoint(ctx context.Context, ownerID, pointID string, patch PointPatch) (Point, error) {
 	var p Point
 	tx, err := s.pool.Begin(ctx)
@@ -242,8 +243,6 @@ func (s *Store) UpdatePoint(ctx context.Context, ownerID, pointID string, patch 
 		return p, fmt.Errorf("admin: point update load: %w", err)
 	}
 
-	oldAddress, oldLat, oldLng := p.Address, p.Lat, p.Lng
-
 	if patch.Title != nil {
 		p.Title = *patch.Title
 	}
@@ -256,15 +255,6 @@ func (s *Store) UpdatePoint(ctx context.Context, ownerID, pointID string, patch 
 	}
 	if patch.IsActive != nil {
 		p.IsActive = *patch.IsActive
-	}
-
-	// Адрес и координаты — то, что мы проверяем. Меняются — заявка заново.
-	recheck := p.Address != oldAddress
-	if !recheck && (p.Lat == nil) != (oldLat == nil) {
-		recheck = true
-	}
-	if !recheck && p.Lat != nil && oldLat != nil && (*p.Lat != *oldLat || *p.Lng != *oldLng) {
-		recheck = true
 	}
 
 	capacity := map[string]any{}
@@ -297,14 +287,10 @@ func (s *Store) UpdatePoint(ctx context.Context, ownerID, pointID string, patch 
 
 	err = tx.QueryRow(ctx, `
 		UPDATE points
-		SET title = $2, address = $3, lat = $4, lng = $5, capacity_config = $6, is_active = $7,
-		    verification_status = CASE WHEN $8 THEN 'pending' ELSE verification_status END,
-		    verification_note = CASE WHEN $8 THEN '' ELSE verification_note END,
-		    verification_requested_at = CASE WHEN $8 THEN now() ELSE verification_requested_at END,
-		    verification_reviewed_at = CASE WHEN $8 THEN NULL ELSE verification_reviewed_at END
+		SET title = $2, address = $3, lat = $4, lng = $5, capacity_config = $6, is_active = $7
 		WHERE id = $1
 		RETURNING verification_status, verification_note, verification_requested_at::text`,
-		p.ID, p.Title, p.Address, p.Lat, p.Lng, p.Capacity, p.IsActive, recheck,
+		p.ID, p.Title, p.Address, p.Lat, p.Lng, p.Capacity, p.IsActive,
 	).Scan(&p.VerificationStatus, &p.VerificationNote, &p.VerificationRequestedAt)
 	if err != nil {
 		return p, fmt.Errorf("admin: point update: %w", err)

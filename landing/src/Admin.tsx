@@ -475,6 +475,8 @@ function Dashboard({
 
       {error && <p className="owner__error">{error}</p>}
 
+      <OwnerApplications secret={secret} />
+
       <PendingPoints secret={secret} />
 
       <BillingAdmin secret={secret} />
@@ -1019,6 +1021,304 @@ function downloadCsv(name: string, rows: (string | number)[][]) {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+/* --------------------------- Онбординг владельцев ------------------------ */
+
+type OwnerApplication = {
+  id: string;
+  brand_name: string;
+  city: string;
+  address: string;
+  contact_name: string;
+  phone: string;
+  email: string;
+  legal_status: string;
+  inn: string;
+  status: "new" | "invited" | "rejected";
+  admin_note?: string;
+  owner_id?: string;
+  created_at: string;
+  processed_at?: string;
+};
+
+const LEGAL_STATUS_LABELS: Record<string, string> = {
+  ip: "ИП",
+  ooo: "ООО",
+  self_employed: "самозанятый",
+};
+
+const APPLICATION_STATUS_LABELS: Record<OwnerApplication["status"], string> = {
+  new: "новая",
+  invited: "приглашение отправлено",
+  rejected: "отклонена",
+};
+
+// Заявки кофеен с публичной формы. Аккаунт создаётся только здесь — после
+// проверки и заключения договора; владелец получает одноразовую ссылку и сам
+// задаёт пароль. Точки такого владельца модерации адреса не требуют.
+function OwnerApplications({ secret }: { secret: string }) {
+  const [items, setItems] = useState<OwnerApplication[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [contract, setContract] = useState<Record<string, boolean>>({});
+  const [email, setEmail] = useState("");
+  const [brand, setBrand] = useState("");
+  const [contractDirect, setContractDirect] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api<{ applications: OwnerApplication[] }>("/internal/admin/owner-applications", {
+        headers: { "X-Admin-Secret": secret },
+      });
+      setItems(Array.isArray(res.applications) ? res.applications : []);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "не удалось загрузить заявки");
+    } finally {
+      setLoaded(true);
+    }
+  }, [secret]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function inviteApp(app: OwnerApplication) {
+    if (!contract[app.id]) {
+      setError("Отметьте «Договор заключён», прежде чем создавать владельца.");
+      return;
+    }
+    if (!window.confirm(`Создать владельца «${app.brand_name}» (${app.email}) и отправить приглашение?`)) return;
+    setBusy(app.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api<{ email: string; email_sent: boolean }>(
+        `/internal/admin/owner-applications/${app.id}/invite`,
+        { body: { contract_concluded: true }, headers: { "X-Admin-Secret": secret } },
+      );
+      setNotice(
+        res.email_sent
+          ? `Владелец ${res.email} создан, приглашение отправлено на email.`
+          : `Владелец ${res.email} создан, но письмо не отправилось — нажмите «Отправить приглашение повторно».`,
+      );
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "не удалось создать владельца");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function rejectApp(app: OwnerApplication) {
+    const raw = window.prompt("Причина отклонения заявки (видна только в админке):");
+    if (raw === null) return;
+    setBusy(app.id);
+    setError(null);
+    setNotice(null);
+    try {
+      await api(`/internal/admin/owner-applications/${app.id}/reject`, {
+        body: { note: raw.trim() },
+        headers: { "X-Admin-Secret": secret },
+      });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "не удалось отклонить заявку");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function resendInvite(app: OwnerApplication) {
+    if (!app.owner_id) return;
+    setBusy(app.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api<{ email: string; email_sent: boolean }>(
+        `/internal/admin/owners/${app.owner_id}/invite`,
+        { method: "POST", headers: { "X-Admin-Secret": secret } },
+      );
+      setNotice(
+        res.email_sent
+          ? `Новое приглашение отправлено на ${res.email}.`
+          : `Письмо на ${res.email} не отправилось — проверьте почту и попробуйте позже.`,
+      );
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "не удалось отправить приглашение");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function createDirect(e: FormEvent) {
+    e.preventDefault();
+    if (!contractDirect) {
+      setError("Отметьте «Договор заключён», прежде чем создавать владельца.");
+      return;
+    }
+    setBusy("direct");
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api<{ email: string; email_sent: boolean }>("/internal/admin/owners", {
+        body: { email: email.trim(), brand_name: brand.trim(), contract_concluded: true },
+        headers: { "X-Admin-Secret": secret },
+      });
+      setNotice(
+        res.email_sent
+          ? `Владелец ${res.email} создан, приглашение отправлено на email.`
+          : `Владелец ${res.email} создан, но письмо не отправилось — попробуйте позже.`,
+      );
+      setEmail("");
+      setBrand("");
+      setContractDirect(false);
+      await load();
+    } catch (e2) {
+      setError(e2 instanceof Error ? e2.message : "не удалось создать владельца");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <section className="admin__panel">
+      <div className="admin__panel-head">
+        <h2 className="admin__panel-title">
+          Заявки кофеен{items.filter((a) => a.status === "new").length > 0
+            ? ` · новых ${items.filter((a) => a.status === "new").length}`
+            : ""}
+        </h2>
+        <p className="admin__panel-hint">
+          Проверьте кофейню (карта, звонок на официальный номер, ИНН), заключите
+          договор по оферте для владельцев, отметьте «Договор заключён» и создайте
+          владельца: на email уйдёт одноразовая ссылка, по которой он сам задаст
+          пароль. Точки такого владельца подтверждаются автоматически.
+        </p>
+      </div>
+      {error && <p className="owner__error">{error}</p>}
+      {notice && <p className="owner__hint">{notice}</p>}
+      {!loaded ? (
+        <p className="owner__hint">Загружаем заявки…</p>
+      ) : items.length === 0 ? (
+        <p className="owner__hint">Заявок пока нет.</p>
+      ) : (
+        <div className="admin__table-wrap">
+          <table className="admin__table">
+            <thead>
+              <tr>
+                <th>Кофейня</th>
+                <th>Контакт</th>
+                <th>Реквизиты</th>
+                <th>Статус</th>
+                <th>Действия</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((a) => (
+                <tr key={a.id}>
+                  <td>
+                    <strong>{a.brand_name}</strong>
+                    <div className="admin__sub">{a.city}, {a.address}</div>
+                    <div className="admin__sub">{(a.created_at || "").slice(0, 16)}</div>
+                  </td>
+                  <td>
+                    <div>{a.contact_name}</div>
+                    <div className="admin__sub">{a.phone}</div>
+                    <div className="admin__sub">{a.email}</div>
+                  </td>
+                  <td>
+                    <div>{LEGAL_STATUS_LABELS[a.legal_status] ?? a.legal_status}</div>
+                    <div className="admin__sub">ИНН {a.inn}</div>
+                  </td>
+                  <td>
+                    <span className="admin__sub">{APPLICATION_STATUS_LABELS[a.status] ?? a.status}</span>
+                    {a.admin_note && <div className="admin__sub">{a.admin_note}</div>}
+                  </td>
+                  <td>
+                    {a.status === "new" && (
+                      <div className="admin__row-actions">
+                        <label className="admin__sub" style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(contract[a.id])}
+                            onChange={(e) => setContract((prev) => ({ ...prev, [a.id]: e.target.checked }))}
+                          />
+                          Договор заключён
+                        </label>
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={busy === a.id || !contract[a.id]}
+                          onClick={() => void inviteApp(a)}
+                        >
+                          {busy === a.id ? "Создаём…" : "Создать владельца и пригласить"}
+                        </button>
+                        <button
+                          type="button"
+                          className="button button--ghost"
+                          disabled={busy === a.id}
+                          onClick={() => void rejectApp(a)}
+                        >
+                          Отклонить
+                        </button>
+                      </div>
+                    )}
+                    {a.status === "invited" && (
+                      <div className="admin__row-actions">
+                        <button
+                          type="button"
+                          className="button button--ghost"
+                          disabled={busy === a.id || !a.owner_id}
+                          onClick={() => void resendInvite(a)}
+                        >
+                          {busy === a.id ? "Отправляем…" : "Отправить приглашение повторно"}
+                        </button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <form className="owner__form owner__form--plain" onSubmit={createDirect} style={{ marginTop: 16 }}>
+        <p className="admin__panel-title" style={{ fontSize: 16 }}>Создать владельца без заявки</p>
+        <div className="admin__row-actions">
+          <input
+            type="email"
+            required
+            placeholder="email владельца"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #d9cbbd", minWidth: 220 }}
+          />
+          <input
+            placeholder="название кофейни"
+            value={brand}
+            onChange={(e) => setBrand(e.target.value)}
+            style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #d9cbbd", minWidth: 200 }}
+          />
+          <label className="admin__sub" style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <input
+              type="checkbox"
+              checked={contractDirect}
+              onChange={(e) => setContractDirect(e.target.checked)}
+            />
+            Договор заключён
+          </label>
+          <button type="submit" className="button" disabled={busy === "direct" || !contractDirect}>
+            {busy === "direct" ? "Создаём…" : "Создать и пригласить"}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
 }
 
 /* --------------------------- Модерация точек ---------------------------- */

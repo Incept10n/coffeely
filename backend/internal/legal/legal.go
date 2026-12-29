@@ -72,25 +72,29 @@ var catalog = []Document{
 	},
 	{
 		Kind:        "offer-owners",
-		Title:       "Публичная оферта для владельцев",
-		Version:     "1.2",
+		Title:       "Оферта для владельцев (договор)",
+		Version:     "1.3",
 		Revision:    revision(offerOwnersMD),
 		SHA256:      sha256Hex(offerOwnersMD),
-		PublishedAt: "2026-12-27",
+		PublishedAt: "2026-12-29",
 		AppliesTo:   []string{"owner"},
 		ContentMD:   servedText(offerOwnersMD),
 	},
 	{
 		Kind:        "privacy",
 		Title:       "Политика обработки персональных данных",
-		Version:     "2.0",
+		Version:     "2.1",
 		Revision:    revision(privacyMD),
 		SHA256:      sha256Hex(privacyMD),
-		PublishedAt: "2026-12-26",
+		PublishedAt: "2026-12-29",
 		AppliesTo:   []string{"client", "barista", "owner"},
 		ContentMD:   servedText(privacyMD),
 	},
 }
+
+// OwnerOnly — документ показывается только владельцу после входа (в кабинете):
+// оферта для владельцев не публикуется на сайте как публичная страница.
+func OwnerOnly(kind string) bool { return kind == "offer-owners" }
 
 // All возвращает текущие документы без текстов — для списков и навигации.
 func All() []Document {

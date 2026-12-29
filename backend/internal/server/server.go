@@ -19,6 +19,7 @@ import (
 	"github.com/Incept10n/coffeely/backend/internal/httpx"
 	"github.com/Incept10n/coffeely/backend/internal/legal"
 	"github.com/Incept10n/coffeely/backend/internal/orders"
+	"github.com/Incept10n/coffeely/backend/internal/owners"
 	"github.com/Incept10n/coffeely/backend/internal/points"
 	"github.com/Incept10n/coffeely/backend/internal/push"
 	"github.com/Incept10n/coffeely/backend/internal/shifts"
@@ -91,8 +92,9 @@ func newApp(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, sende
 
 	// Аутентификация (веха M2)
 	authStore := auth.NewStore(pool)
+	authService := auth.NewService(authStore, cfg, mailer)
 	authHandlers := auth.NewHandlers(
-		auth.NewService(authStore, cfg, mailer),
+		authService,
 		auth.NewYandex(cfg),
 		cfg,
 	)
@@ -111,8 +113,18 @@ func newApp(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, sende
 	mux.HandleFunc("POST /auth/yandex/token", authHandlers.YandexToken)
 	mux.HandleFunc("GET /auth/providers", authHandlers.Providers)
 
-	// Кабинет владельца на сайте: регистрация и вход (только веб, не приложение).
-	mux.HandleFunc("POST /owners/register", authHandlers.OwnersRegister)
+	// Кабинет владельца на поддомене: публичной регистрации нет. Владелец
+	// оставляет заявку, суперадмин создаёт аккаунт и отправляет одноразовое
+	// приглашение; по нему владелец сам задаёт пароль.
+	var ownersMailer owners.Mailer
+	if m, ok := mailer.(owners.Mailer); ok {
+		ownersMailer = m
+	}
+	ownersSvc := owners.NewService(owners.NewStore(pool), cfg, ownersMailer, authService)
+	ownersHandlers := owners.NewHandlers(ownersSvc)
+	mux.HandleFunc("POST /owner-applications", ownersHandlers.SubmitApplication)
+	mux.HandleFunc("GET /owners/invite/{token}", ownersHandlers.InviteInfo)
+	mux.HandleFunc("POST /owners/invite/accept", ownersHandlers.AcceptInvite)
 	mux.HandleFunc("POST /owners/login", authHandlers.OwnersLogin)
 
 	// Админка владельца: свои точки, меню и рабочие аккаунты бариста.
@@ -172,6 +184,17 @@ func newApp(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, sende
 		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.RejectPayment)))
 	mux.Handle("POST /internal/admin/points/{id}/grant",
 		superHandlers.RequireSecret(http.HandlerFunc(superHandlers.GrantPayment)))
+	// Онбординг владельцев: заявки с сайта, создание владельца, приглашения.
+	mux.Handle("GET /internal/admin/owner-applications",
+		superHandlers.RequireSecret(http.HandlerFunc(ownersHandlers.AdminListApplications)))
+	mux.Handle("POST /internal/admin/owner-applications/{id}/invite",
+		superHandlers.RequireSecret(http.HandlerFunc(ownersHandlers.AdminInviteFromApplication)))
+	mux.Handle("POST /internal/admin/owner-applications/{id}/reject",
+		superHandlers.RequireSecret(http.HandlerFunc(ownersHandlers.AdminRejectApplication)))
+	mux.Handle("POST /internal/admin/owners",
+		superHandlers.RequireSecret(http.HandlerFunc(ownersHandlers.AdminCreateOwner)))
+	mux.Handle("POST /internal/admin/owners/{id}/invite",
+		superHandlers.RequireSecret(http.HandlerFunc(ownersHandlers.AdminResendInvite)))
 
 	// Реестр сборок приложения: публичная проверка обновлений + регистрация
 	// новых APK из CI и аварийная блокировка версии (X-Admin-Secret).
@@ -218,10 +241,10 @@ func newApp(pool *pgxpool.Pool, cfg config.Config, mailer auth.CodeSender, sende
 	if mail, ok := mailer.(legal.Mailer); ok {
 		legalMailer = mail
 	}
-	legalHandlers := legal.NewHandlers(legalStore, legalMailer)
+	legalHandlers := legal.NewHandlers(legalStore, legalMailer, cfg)
 	var legalMail *legal.MailQueue
 	if legalMailer != nil {
-		legalMail = legal.NewMailQueue(pool, legalMailer, cfg.PublicSiteURL)
+		legalMail = legal.NewMailQueue(pool, legalMailer, cfg.PublicSiteURL, cfg.OwnerSiteURL)
 	}
 	mux.HandleFunc("GET /legal/documents", legalHandlers.Documents)
 	mux.HandleFunc("GET /legal/documents/{kind}", legalHandlers.Document)

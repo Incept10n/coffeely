@@ -65,22 +65,25 @@ type acceptanceEmailPayload struct {
 // пишется в той же транзакции, что и акцепт, а фоновая петля доставляет его
 // с повторами. На каждой реплике свой воркер, безопасно: FOR UPDATE SKIP LOCKED.
 type MailQueue struct {
-	pool     *pgxpool.Pool
-	mail     Mailer
-	siteURL  string
-	log      *slog.Logger
-	interval time.Duration
+	pool         *pgxpool.Pool
+	mail         Mailer
+	siteURL      string
+	ownerSiteURL string
+	log          *slog.Logger
+	interval     time.Duration
 }
 
 // NewMailQueue собирает очередь писем об акцепте. mail может быть nil —
-// тогда Run и Drain ничего не делают (dev без почты).
-func NewMailQueue(pool *pgxpool.Pool, mail Mailer, siteURL string) *MailQueue {
+// тогда Run и Drain ничего не делают (dev без почты). ownerSiteURL — адрес
+// кабинета владельца: оферта для владельцев доступна только там.
+func NewMailQueue(pool *pgxpool.Pool, mail Mailer, siteURL, ownerSiteURL string) *MailQueue {
 	return &MailQueue{
-		pool:     pool,
-		mail:     mail,
-		siteURL:  strings.TrimRight(siteURL, "/"),
-		log:      slog.Default(),
-		interval: mailInterval,
+		pool:         pool,
+		mail:         mail,
+		siteURL:      strings.TrimRight(siteURL, "/"),
+		ownerSiteURL: strings.TrimRight(ownerSiteURL, "/"),
+		log:          slog.Default(),
+		interval:     mailInterval,
 	}
 }
 
@@ -157,7 +160,7 @@ func (q *MailQueue) drainOnce(ctx context.Context) int {
 	}
 
 	for _, j := range jobs {
-		subject, body, err := renderAcceptanceEmail(j.Payload, q.siteURL)
+		subject, body, err := renderAcceptanceEmail(j.Payload, q.siteURL, q.ownerSiteURL)
 		if err != nil {
 			// Битое задание не отправить никогда — закрываем, чтобы не копить.
 			q.finish(ctx, tx, j.ID, j.Attempts, fmt.Errorf("legal: email payload: %w", err), true)
@@ -216,7 +219,7 @@ func (q *MailQueue) finish(ctx context.Context, tx pgx.Tx, id int64, attempts in
 // какой редакции и с каким полным SHA-256 приняты, когда, с какого IP и
 // клиента. Это копия события в почтовом ящике пользователя — вне нашего
 // контроля, поэтому задним числом её не переписать.
-func renderAcceptanceEmail(payload []byte, siteURL string) (subject, body string, err error) {
+func renderAcceptanceEmail(payload []byte, siteURL, ownerSiteURL string) (subject, body string, err error) {
 	var p acceptanceEmailPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return "", "", err
@@ -225,6 +228,7 @@ func renderAcceptanceEmail(payload []byte, siteURL string) (subject, body string
 		return "", "", fmt.Errorf("пустой список документов")
 	}
 	siteURL = strings.TrimRight(siteURL, "/")
+	ownerSiteURL = strings.TrimRight(ownerSiteURL, "/")
 
 	msk := time.FixedZone("МСК", 3*60*60)
 	when := p.AcceptedAt
@@ -235,9 +239,17 @@ func renderAcceptanceEmail(payload []byte, siteURL string) (subject, body string
 	var docs strings.Builder
 	for _, d := range p.Documents {
 		link := ""
-		if path, ok := documentPaths[d.Kind]; ok && siteURL != "" {
-			link = fmt.Sprintf(`<p style="margin:4px 0 0;font-size:13px"><a href="%s%s" style="color:#8a5a2b">Открыть текст редакции</a></p>`,
-				html.EscapeString(siteURL), path)
+		if path, ok := documentPaths[d.Kind]; ok {
+			// Оферта для владельцев не публикуется на основном сайте: ссылка
+			// ведёт в кабинет владельца (документ откроется после входа).
+			base := siteURL
+			if OwnerOnly(d.Kind) && ownerSiteURL != "" {
+				base = ownerSiteURL
+			}
+			if base != "" {
+				link = fmt.Sprintf(`<p style="margin:4px 0 0;font-size:13px"><a href="%s%s" style="color:#8a5a2b">Открыть текст редакции</a></p>`,
+					html.EscapeString(base), path)
+			}
 		}
 		published := d.PublishedAt
 		if t, err := time.Parse("2006-01-02", d.PublishedAt); err == nil {

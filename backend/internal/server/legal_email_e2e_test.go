@@ -37,8 +37,7 @@ func TestLegalAcceptanceEmailE2E(t *testing.T) {
 	}
 
 	email := uniqueEmail()
-	_, ownerReg := e.doJSON(t, "POST", "/owners/register", "", map[string]string{"email": email, "password": "supersecret1"})
-	ownerAccess, _ := tokensFrom(t, ownerReg)
+	ownerAccess, _ := tokensFrom(t, ownerSession(t, e, email))
 
 	// 1. Отдельный акцепт только политики → письмо только про политику.
 	status, resp := e.doJSON(t, "POST", "/legal/acceptance", ownerAccess, map[string]any{
@@ -66,13 +65,13 @@ func TestLegalAcceptanceEmailE2E(t *testing.T) {
 		!strings.Contains(body, privacySHA) || !strings.Contains(body, "https://coffeely.test/privacy") {
 		t.Fatalf("письмо про политику неполное: %s", body)
 	}
-	if strings.Contains(body, "Публичная оферта для владельцев") {
+	if strings.Contains(body, "Оферта для владельцев") {
 		t.Fatal("в письме про политику лишний документ")
 	}
 
 	// 2. Повторный акцепт (оферта владельца) со сбоем почты → письмо в
 	//    очереди с ретраем, затем доставляется.
-	status, offer := e.doJSON(t, "GET", "/legal/documents/offer-owners", "", nil)
+	status, offer := e.doJSON(t, "GET", "/legal/documents/offer-owners", ownerAccess, nil)
 	if status != http.StatusOK {
 		t.Fatalf("offer-owners: %d", status)
 	}
@@ -142,9 +141,9 @@ func TestLegalAcceptanceEmailE2E(t *testing.T) {
 	if len(emails) != 2 {
 		t.Fatalf("ждём 2 письма, получили %d", len(emails))
 	}
-	if !strings.Contains(emails[1].html, "Публичная оферта для владельцев") ||
+	if !strings.Contains(emails[1].html, "Оферта для владельцев (договор)") ||
 		!strings.Contains(emails[1].html, offerSHA) ||
-		!strings.Contains(emails[1].html, "https://coffeely.test/offer-owners") {
+		!strings.Contains(emails[1].html, "https://owner.test.invalid/offer-owners") {
 		t.Fatalf("письмо про оферту неполное: %s", emails[1].html)
 	}
 

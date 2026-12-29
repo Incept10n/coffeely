@@ -21,8 +21,8 @@ func TestLegalDocumentsE2E(t *testing.T) {
 		t.Fatalf("documents: %d", status)
 	}
 	docs := resp["documents"].([]any)
-	if len(docs) != 3 {
-		t.Fatalf("ожидали 3 документа, получили %d", len(docs))
+	if len(docs) != 2 {
+		t.Fatalf("публично ожидали 2 документа, получили %d", len(docs))
 	}
 	status, doc := e.doJSON(t, "GET", "/legal/documents/offer-guests", "", nil)
 	if status != http.StatusOK || doc["version"] != "1.4" {
@@ -31,12 +31,9 @@ func TestLegalDocumentsE2E(t *testing.T) {
 	if doc["content_md"] == "" {
 		t.Fatal("offer-guests: пустой текст")
 	}
-	status, doc = e.doJSON(t, "GET", "/legal/documents/offer-owners", "", nil)
-	if status != http.StatusOK || doc["version"] != "1.2" {
-		t.Fatalf("offer-owners: %d %v", status, doc)
-	}
-	if doc["content_md"] == "" {
-		t.Fatal("offer-owners: пустой текст")
+	// Оферта для владельцев больше не публикуется: только владельцу после входа.
+	if status, _ := e.doJSON(t, "GET", "/legal/documents/offer-owners", "", nil); status != http.StatusUnauthorized {
+		t.Fatalf("offer-owners без токена: ждём 401, получили %d", status)
 	}
 	if status, _ := e.doJSON(t, "GET", "/legal/documents/unknown", "", nil); status != http.StatusNotFound {
 		t.Fatalf("неизвестный документ: ждём 404, получили %d", status)
@@ -62,9 +59,19 @@ func TestLegalDocumentsE2E(t *testing.T) {
 		t.Fatalf("после акцепта остались документы: %d", pending)
 	}
 
-	// Владельцу оферта гостей не положена.
-	_, ownerReg := e.doJSON(t, "POST", "/owners/register", "", map[string]string{"email": uniqueEmail(), "password": "supersecret1"})
-	ownerAccess, _ := tokensFrom(t, ownerReg)
+	// Владелец видит свою оферту (1.3) и политику; оферта гостей ему не положена.
+	ownerResp := ownerSession(t, e, "")
+	ownerAccess, _ := tokensFrom(t, ownerResp)
+	status, doc = e.doJSON(t, "GET", "/legal/documents/offer-owners", ownerAccess, nil)
+	if status != http.StatusOK || doc["version"] != "1.3" {
+		t.Fatalf("offer-owners владельцу: %d %v", status, doc)
+	}
+	if doc["content_md"] == "" {
+		t.Fatal("offer-owners: пустой текст")
+	}
+	if status, _ := e.doJSON(t, "GET", "/legal/documents/offer-owners", clientAccess, nil); status != http.StatusForbidden {
+		t.Fatalf("offer-owners клиенту: ждём 403, получили %d", status)
+	}
 	status, resp = e.doJSON(t, "GET", "/legal/acceptance", ownerAccess, nil)
 	if status != http.StatusOK || len(resp["pending"].([]any)) != 2 {
 		t.Fatalf("владелец: %d %v", status, resp)

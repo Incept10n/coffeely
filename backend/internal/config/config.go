@@ -38,8 +38,14 @@ type Config struct {
 	AdminCRMSecret string // ADMIN_CRM_SECRET
 
 	// PublicSiteURL — адрес сайта для ссылок в письмах (подтверждение акцепта
-	// документов ведёт на /offer, /offer-owners, /privacy).
+	// документов ведёт на /offer, /privacy).
 	PublicSiteURL string // PUBLIC_SITE_URL
+
+	// OwnerSiteURL — адрес кабинета владельца на отдельном поддомене:
+	// одноразовые ссылки-приглашения ведут на {OwnerSiteURL}/invite?token=...
+	OwnerSiteURL string // OWNER_SITE_URL (https://owner.coffeely.inceptech.ru)
+	// OwnerInviteTTL — срок действия одноразовой ссылки-приглашения владельца.
+	OwnerInviteTTL time.Duration // OWNER_INVITE_TTL (72h)
 
 	// Биллинг: реквизиты для ручного перевода. Показываются владельцу в
 	// кабинете; платёжной интеграции нет, деньги приходят на карту/счёт.
@@ -95,11 +101,13 @@ func Load() (Config, error) {
 
 		AdminCRMSecret: os.Getenv("ADMIN_CRM_SECRET"),
 		PublicSiteURL:  envOr("PUBLIC_SITE_URL", "https://coffeely.inceptech.ru"),
+		OwnerSiteURL:   envOr("OWNER_SITE_URL", "https://owner.coffeely.inceptech.ru"),
+		OwnerInviteTTL: envDuration("OWNER_INVITE_TTL", 72*time.Hour),
 
 		BillingCard:       os.Getenv("BILLING_CARD"),
 		BillingCardHolder: os.Getenv("BILLING_CARD_HOLDER"),
 		BillingContact:    envOr("BILLING_CONTACT", "coffeely@inceptech.ru"),
-		BillingCabinetURL: envOr("BILLING_CABINET_URL", "https://coffeely.inceptech.ru/owner"),
+		BillingCabinetURL: envOr("BILLING_CABINET_URL", "https://owner.coffeely.inceptech.ru/owner"),
 		BillingNotify:     envBool("BILLING_NOTIFY", true),
 
 		MailEWSURL:             envOr("MAIL_EWS_URL", "https://mail.inceptech.ru/EWS/Exchange.asmx"),
