@@ -245,6 +245,24 @@ func TestOwnerOnboardingE2E(t *testing.T) {
 		t.Fatalf("invite info истёкшего: ждём 410, получили %d", status)
 	}
 
+	// Заявка с email уже существующего владельца: понятный 409, а не «email занят».
+	takenOwner, _ := createOwner(t, e)
+	status, resp = e.doJSON(t, "POST", "/owner-applications", "", applicationBody(takenOwner))
+	if status != http.StatusCreated {
+		t.Fatalf("заявка с занятым email: %d: %v", status, resp)
+	}
+	appTaken := resp["id"].(string)
+	status, resp = doAdminRequest(t, e, "POST", "/internal/admin/owner-applications/"+appTaken+"/invite",
+		map[string]any{"contract_concluded": true})
+	if status != http.StatusConflict || resp["code"] != "email_taken_owner" {
+		t.Fatalf("invite с email владельца: %d: %v", status, resp)
+	}
+	// Заявка при этом остаётся новой — её можно отклонить или не трогать.
+	status, resp = doAdminRequest(t, e, "GET", "/internal/admin/owner-applications", nil)
+	if status != http.StatusOK {
+		t.Fatalf("список заявок: %d", status)
+	}
+
 	// Отклонение заявки.
 	email4 := uniqueEmail()
 	status, resp = e.doJSON(t, "POST", "/owner-applications", "", applicationBody(email4))

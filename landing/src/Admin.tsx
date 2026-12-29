@@ -30,9 +30,12 @@ async function api<T>(path: string, opts: ApiOpts = {}): Promise<T> {
   });
   const data: unknown = await res.json().catch(() => ({}));
   if (!res.ok) {
+    // Бэкенд (httpx.WriteError) отдаёт {code, message} на верхнем уровне;
+    // старый формат {error: {message}} оставлен как запасной.
     let msg = `ошибка ${res.status}`;
-    const err = (data as { error?: { message?: unknown } }).error?.message;
-    if (typeof err === "string") msg = err;
+    const flat = data as { message?: unknown; error?: { message?: unknown } };
+    if (typeof flat.message === "string" && flat.message) msg = flat.message;
+    else if (typeof flat.error?.message === "string" && flat.error.message) msg = flat.error.message;
     throw new ApiError(msg, res.status);
   }
   return data as T;

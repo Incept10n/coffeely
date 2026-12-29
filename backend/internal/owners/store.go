@@ -26,7 +26,9 @@ var (
 	ErrInviteExpired        = httpx.NewError(410, "invite_expired", "срок действия приглашения истёк — запросите новое у администратора")
 	ErrInviteRevoked        = httpx.NewError(410, "invite_revoked", "приглашение отозвано — запросите новое у администратора")
 	ErrOwnerActivated       = httpx.NewError(409, "owner_already_activated", "владелец уже активировал кабинет")
-	ErrEmailTaken           = httpx.NewError(409, "email_taken", "email уже зарегистрирован")
+	ErrEmailTaken           = httpx.NewError(409, "email_taken", "email уже зарегистрирован — укажите другой email")
+	ErrEmailTakenOwner      = httpx.NewError(409, "email_taken_owner", "этот email уже принадлежит владельцу — войдите в кабинет или укажите другой email")
+	ErrEmailTakenOther      = httpx.NewError(409, "email_taken_other", "email уже зарегистрирован в сервисе — укажите другой email")
 	ErrOwnerNotFound        = httpx.NewError(404, "owner_not_found", "владелец не найден")
 	ErrContractNotConcluded = httpx.NewError(400, "contract_not_concluded", "подтвердите, что договор заключён")
 )
@@ -198,6 +200,19 @@ func (s *Store) CreateOwnerWithInvite(ctx context.Context, p CreateOwnerParams) 
 			return CreatedOwner{}, ErrApplicationNotNew
 		}
 		email, brand = appEmail, appBrand
+	}
+
+	// Email уже занят? Говорим, кем именно: владелец входит в кабинет,
+	// клиенту/баристе нужен другой email.
+	var existingRole string
+	switch err := tx.QueryRow(ctx, `SELECT role::text FROM users WHERE email = $1`, email).Scan(&existingRole); {
+	case err == nil:
+		if existingRole == "owner" {
+			return CreatedOwner{}, ErrEmailTakenOwner
+		}
+		return CreatedOwner{}, ErrEmailTakenOther
+	case !errors.Is(err, pgx.ErrNoRows):
+		return CreatedOwner{}, fmt.Errorf("owners: check existing email: %w", err)
 	}
 
 	var ownerID string
