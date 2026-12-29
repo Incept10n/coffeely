@@ -651,15 +651,13 @@ function inlineFormat(text: string): ReactNode[] {
 /* --------------------- Заявка на подключение кофейни -------------------- */
 
 // Публичная форма «Оставить заявку»: аккаунт не создаётся, пароля нет.
-// Мы проверяем данные, звоним, заключаем договор и только потом отправляем
-// приглашение в кабинет.
+// Мы проверяем данные, отвечаем на почту, заключаем договор и только потом
+// отправляем приглашение в кабинет. Адрес и телефон не спрашиваем.
 function OwnerApplication() {
   const [form, setForm] = useState({
     brandName: "",
     city: "",
-    address: "",
     contactName: "",
-    phone: "",
     email: "",
     legalStatus: "ip",
     inn: "",
@@ -686,9 +684,7 @@ function OwnerApplication() {
         body: {
           brand_name: form.brandName.trim(),
           city: form.city.trim(),
-          address: form.address.trim(),
           contact_name: form.contactName.trim(),
-          phone: form.phone.trim(),
           email: form.email.trim(),
           legal_status: form.legalStatus,
           inn: form.inn.trim(),
@@ -707,7 +703,7 @@ function OwnerApplication() {
     return (
       <OwnerShell
         title="Заявка отправлена"
-        subtitle="Спасибо! Мы проверим данные кофейни, позвоним на указанный телефон и расскажем, как заключить договор."
+        subtitle="Спасибо! Мы проверим данные кофейни и ответим на указанную почту — расскажем, как заключить договор."
       >
         <section className="owner__block">
           <p className="owner__hint">
@@ -725,7 +721,7 @@ function OwnerApplication() {
   return (
     <OwnerShell
       title="Подключение кофейни"
-      subtitle="Оставьте заявку — проверим данные, позвоним на официальный номер кофейни и откроем кабинет после заключения договора."
+      subtitle="Оставьте заявку — проверим данные кофейни, ответим на указанную почту и откроем кабинет после заключения договора."
     >
       <form className="owner__form" onSubmit={submit}>
         <div className="owner__grid">
@@ -747,15 +743,6 @@ function OwnerApplication() {
               placeholder="Москва"
             />
           </label>
-          <label className="field" style={{ gridColumn: "1 / -1" }}>
-            <span>Адрес кофейни</span>
-            <input
-              required
-              value={form.address}
-              onChange={(e) => set("address", e.target.value)}
-              placeholder="ул. Ленина, 1"
-            />
-          </label>
           <label className="field">
             <span>ФИО контактного лица</span>
             <input
@@ -763,16 +750,6 @@ function OwnerApplication() {
               value={form.contactName}
               onChange={(e) => set("contactName", e.target.value)}
               placeholder="Иванов Иван Иванович"
-            />
-          </label>
-          <label className="field">
-            <span>Телефон</span>
-            <input
-              required
-              type="tel"
-              value={form.phone}
-              onChange={(e) => set("phone", e.target.value)}
-              placeholder="+7 999 123-45-67"
             />
           </label>
           <label className="field">
@@ -1042,13 +1019,39 @@ function legalHref(kind: string): string {
 }
 
 // Подпись отдельной галочки для каждого документа: согласие на обработку ПД
-// и принятие оферты — самостоятельные отметки, а не одна общая.
-function legalConsentText(kind: string): string {
+// и принятие оферты — самостоятельные отметки, а не одна общая. В подписи —
+// ссылка на сам документ (открывается в новой вкладке, галочку не трогает).
+function legalConsentText(kind: string): ReactNode {
   if (kind === "privacy") {
-    return "Даю согласие на обработку персональных данных в соответствии с Политикой обработки персональных данных";
+    return (
+      <>
+        Даю согласие на обработку персональных данных в соответствии с{" "}
+        <a href="/privacy" target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+          Политикой обработки персональных данных
+        </a>
+      </>
+    );
   }
-  if (kind === "offer-owners") return "Принимаю оферту для владельцев (договор)";
-  if (kind === "offer-guests") return "Принимаю публичную оферту для клиентов";
+  if (kind === "offer-owners") {
+    return (
+      <>
+        Принимаю{" "}
+        <a href="/offer-owners" target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+          оферту для владельцев (договор)
+        </a>
+      </>
+    );
+  }
+  if (kind === "offer-guests") {
+    return (
+      <>
+        Принимаю{" "}
+        <a href="/offer" target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+          публичную оферту для клиентов
+        </a>
+      </>
+    );
+  }
   return "Принимаю документ";
 }
 

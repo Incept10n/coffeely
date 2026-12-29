@@ -38,9 +38,7 @@ func applicationBody(email string) map[string]any {
 	return map[string]any{
 		"brand_name":   "Кофейня у дома",
 		"city":         "Москва",
-		"address":      "ул. Ленина, 1",
 		"contact_name": "Иванов Иван Иванович",
-		"phone":        "+7 999 123-45-67",
 		"email":        email,
 		"legal_status": "ip",
 		"inn":          "123456789012",

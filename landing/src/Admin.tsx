@@ -1029,9 +1029,7 @@ type OwnerApplication = {
   id: string;
   brand_name: string;
   city: string;
-  address: string;
   contact_name: string;
-  phone: string;
   email: string;
   legal_status: string;
   inn: string;
@@ -1223,12 +1221,11 @@ function OwnerApplications({ secret }: { secret: string }) {
                 <tr key={a.id}>
                   <td>
                     <strong>{a.brand_name}</strong>
-                    <div className="admin__sub">{a.city}, {a.address}</div>
+                    <div className="admin__sub">{a.city}</div>
                     <div className="admin__sub">{(a.created_at || "").slice(0, 16)}</div>
                   </td>
                   <td>
                     <div>{a.contact_name}</div>
-                    <div className="admin__sub">{a.phone}</div>
                     <div className="admin__sub">{a.email}</div>
                   </td>
                   <td>

@@ -36,9 +36,7 @@ type Application struct {
 	ID                  string `json:"id"`
 	BrandName           string `json:"brand_name"`
 	City                string `json:"city"`
-	Address             string `json:"address"`
 	ContactName         string `json:"contact_name"`
-	Phone               string `json:"phone"`
 	Email               string `json:"email"`
 	LegalStatus         string `json:"legal_status"`
 	INN                 string `json:"inn"`
@@ -90,15 +88,15 @@ func isUniqueViolation(err error) bool {
 }
 
 const applicationColumns = `
-	id, brand_name, city, address, contact_name, phone, email::text,
+	id, brand_name, city, contact_name, email::text,
 	legal_status, inn, status, admin_note, COALESCE(owner_id::text, ''),
 	COALESCE(contract_confirmed_at::text, ''), COALESCE(processed_at::text, ''),
 	created_at::text`
 
 func scanApplication(row pgx.Row) (Application, error) {
 	var a Application
-	err := row.Scan(&a.ID, &a.BrandName, &a.City, &a.Address, &a.ContactName,
-		&a.Phone, &a.Email, &a.LegalStatus, &a.INN, &a.Status, &a.AdminNote,
+	err := row.Scan(&a.ID, &a.BrandName, &a.City, &a.ContactName,
+		&a.Email, &a.LegalStatus, &a.INN, &a.Status, &a.AdminNote,
 		&a.OwnerID, &a.ContractConfirmedAt, &a.ProcessedAt, &a.CreatedAt)
 	return a, err
 }
@@ -108,10 +106,10 @@ func scanApplication(row pgx.Row) (Application, error) {
 func (s *Store) InsertApplication(ctx context.Context, a Application, ip, userAgent string) (Application, error) {
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO owner_applications
-			(brand_name, city, address, contact_name, phone, email, legal_status, inn, ip, user_agent)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			(brand_name, city, contact_name, email, legal_status, inn, ip, user_agent)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING id, status, created_at::text`,
-		a.BrandName, a.City, a.Address, a.ContactName, a.Phone, a.Email,
+		a.BrandName, a.City, a.ContactName, a.Email,
 		a.LegalStatus, a.INN, ip, userAgent,
 	).Scan(&a.ID, &a.Status, &a.CreatedAt)
 	if err != nil {

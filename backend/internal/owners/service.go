@@ -29,9 +29,7 @@ type Mailer interface {
 type ApplicationInput struct {
 	BrandName   string `json:"brand_name"`
 	City        string `json:"city"`
-	Address     string `json:"address"`
 	ContactName string `json:"contact_name"`
-	Phone       string `json:"phone"`
 	Email       string `json:"email"`
 	LegalStatus string `json:"legal_status"` // ip | ooo | self_employed
 	INN         string `json:"inn"`
@@ -94,9 +92,7 @@ func (s *Service) ownerSiteURL() string {
 func (s *Service) SubmitApplication(ctx context.Context, in ApplicationInput, ip, userAgent string) (Application, error) {
 	brand := strings.TrimSpace(in.BrandName)
 	city := strings.TrimSpace(in.City)
-	address := strings.TrimSpace(in.Address)
 	contact := strings.TrimSpace(in.ContactName)
-	phone := strings.TrimSpace(in.Phone)
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	legal := strings.ToLower(strings.TrimSpace(in.LegalStatus))
 	inn := strings.TrimSpace(in.INN)
@@ -106,12 +102,8 @@ func (s *Service) SubmitApplication(ctx context.Context, in ApplicationInput, ip
 		return Application{}, errBadApplication("укажите название кофейни")
 	case city == "" || utf8.RuneCountInString(city) > 120:
 		return Application{}, errBadApplication("укажите город")
-	case address == "" || utf8.RuneCountInString(address) > 300:
-		return Application{}, errBadApplication("укажите адрес кофейни")
 	case contact == "" || utf8.RuneCountInString(contact) > 200:
 		return Application{}, errBadApplication("укажите ФИО контактного лица")
-	case !validPhone(phone):
-		return Application{}, errBadApplication("укажите телефон")
 	}
 	if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email || len(email) > 254 {
 		return Application{}, errBadApplication("укажите корректный email")
@@ -131,8 +123,8 @@ func (s *Service) SubmitApplication(ctx context.Context, in ApplicationInput, ip
 	}
 
 	app, err := s.store.InsertApplication(ctx, Application{
-		BrandName: brand, City: city, Address: address, ContactName: contact,
-		Phone: phone, Email: email, LegalStatus: legal, INN: inn,
+		BrandName: brand, City: city, ContactName: contact,
+		Email: email, LegalStatus: legal, INN: inn,
 	}, ip, userAgent)
 	if err != nil {
 		return Application{}, err
@@ -308,16 +300,6 @@ func hashInviteToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func validPhone(phone string) bool {
-	digits := 0
-	for _, r := range phone {
-		if r >= '0' && r <= '9' {
-			digits++
-		}
-	}
-	return digits >= 10 && digits <= 15 && utf8.RuneCountInString(phone) <= 40
-}
-
 func validINN(legal, inn string) bool {
 	want := 0
 	switch legal {
@@ -385,15 +367,13 @@ func renderApplicationEmail(a Application) string {
     <p style="margin:0 0 16px;font-size:18px;font-weight:700">Новая заявка владельца кофейни</p>
     <p style="margin:0 0 6px"><strong>Кофейня:</strong> %s</p>
     <p style="margin:0 0 6px"><strong>Город:</strong> %s</p>
-    <p style="margin:0 0 6px"><strong>Адрес:</strong> %s</p>
     <p style="margin:0 0 6px"><strong>Контакт:</strong> %s</p>
-    <p style="margin:0 0 6px"><strong>Телефон:</strong> %s</p>
     <p style="margin:0 0 6px"><strong>Email:</strong> %s</p>
     <p style="margin:0 0 6px"><strong>Статус:</strong> %s, ИНН %s</p>
     <p style="margin:16px 0 0;font-size:13px;color:#6b5a4c">Проверьте заявку во внутренней админке /admin и создайте владельца после проверки и заключения договора.</p>
   </div>
 </body></html>`,
-		html.EscapeString(a.BrandName), html.EscapeString(a.City), html.EscapeString(a.Address),
-		html.EscapeString(a.ContactName), html.EscapeString(a.Phone), html.EscapeString(a.Email),
+		html.EscapeString(a.BrandName), html.EscapeString(a.City),
+		html.EscapeString(a.ContactName), html.EscapeString(a.Email),
 		html.EscapeString(legalStatusLabel(a.LegalStatus)), html.EscapeString(a.INN))
 }
